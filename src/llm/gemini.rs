@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{AIResponse, LLMClient, ModelInfo};
+use super::{AIResponse, LLMClient, ModelInfo, ToolCall, ToolDefinition, ToolUseResponse};
 use crate::error::AgentError;
 
 pub struct GeminiClient {
@@ -12,18 +12,33 @@ pub struct GeminiClient {
 }
 
 #[derive(Serialize)]
-struct GeminiRequest<'a> {
-    contents: Vec<Content<'a>>,
+struct GeminiRequest {
+    contents: Vec<Content>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<GeminiToolSet>>,
 }
 
 #[derive(Serialize)]
-struct Content<'a> {
-    parts: Vec<Part<'a>>,
+struct Content {
+    parts: Vec<RequestPart>,
 }
 
 #[derive(Serialize)]
-struct Part<'a> {
-    text: &'a str,
+struct RequestPart {
+    text: String,
+}
+
+#[derive(Serialize)]
+struct GeminiToolSet {
+    #[serde(rename = "functionDeclarations")]
+    function_declarations: Vec<GeminiFunction>,
+}
+
+#[derive(Serialize)]
+struct GeminiFunction {
+    name: String,
+    description: String,
+    parameters: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -45,7 +60,16 @@ struct ResponseContent {
 
 #[derive(Deserialize)]
 struct ResponsePart {
-    text: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default, rename = "functionCall")]
+    function_call: Option<FunctionCallPart>,
+}
+
+#[derive(Deserialize)]
+struct FunctionCallPart {
+    name: String,
+    args: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -69,26 +93,19 @@ impl GeminiClient {
             model: model.unwrap_or_else(|| "gemini-1.5-flash-2.5-pro".to_string()),
         }
     }
-}
 
-#[async_trait]
-impl LLMClient for GeminiClient {
-    async fn generate(&self, prompt: &str) -> Result<AIResponse, AgentError> {
-        let url = format!(
+    fn api_url(&self) -> String {
+        format!(
             "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
             self.model, self.api_key
-        );
+        )
+    }
 
-        let request_payload = GeminiRequest {
-            contents: vec![Content {
-                parts: vec![Part { text: prompt }],
-            }],
-        };
-
+    async fn send_raw_request(&self, payload: GeminiRequest) -> Result<GeminiResponse, AgentError> {
         let response = self
             .http_client
-            .post(&url)
-            .json(&request_payload)
+            .post(&self.api_url())
+            .json(&payload)
             .send()
             .await?;
 
@@ -102,8 +119,8 @@ impl LLMClient for GeminiClient {
 
         let response_data: GeminiResponse = response.json().await?;
 
-        if let Some(feedback) = response_data.prompt_feedback {
-            if let Some(reason) = feedback.block_reason {
+        if let Some(feedback) = &response_data.prompt_feedback {
+            if let Some(reason) = &feedback.block_reason {
                 return Err(AgentError::LLMError(format!(
                     "Gemini API blocked prompt: {}",
                     reason
@@ -111,23 +128,44 @@ impl LLMClient for GeminiClient {
             }
         }
 
+        Ok(response_data)
+    }
+
+    fn extract_usage(&self, response: &GeminiResponse) -> (u32, u32, f64) {
+        let (input_tokens, output_tokens) = if let Some(usage) = &response.usage_metadata {
+            (usage.prompt_token_count, usage.candidates_token_count)
+        } else {
+            (0, 0)
+        };
+        let cost = self.calculate_cost(input_tokens, output_tokens);
+        (input_tokens, output_tokens, cost)
+    }
+}
+
+#[async_trait]
+impl LLMClient for GeminiClient {
+    async fn generate(&self, prompt: &str) -> Result<AIResponse, AgentError> {
+        let payload = GeminiRequest {
+            contents: vec![Content {
+                parts: vec![RequestPart {
+                    text: prompt.to_string(),
+                }],
+            }],
+            tools: None,
+        };
+
+        let response_data = self.send_raw_request(payload).await?;
+        let (input_tokens, output_tokens, cost) = self.extract_usage(&response_data);
+
         let content = response_data
             .candidates
             .into_iter()
             .next()
             .and_then(|c| c.content.parts.into_iter().next())
-            .map(|p| p.text)
+            .and_then(|p| p.text)
             .ok_or_else(|| {
                 AgentError::ResponseParseError("No content in Gemini response".to_string())
             })?;
-
-        let (input_tokens, output_tokens) = if let Some(usage) = response_data.usage_metadata {
-            (usage.prompt_token_count, usage.candidates_token_count)
-        } else {
-            (0, 0) // Fallback if usage_metadata is not present
-        };
-
-        let cost = self.calculate_cost(input_tokens, output_tokens);
 
         Ok(AIResponse {
             content,
@@ -140,9 +178,68 @@ impl LLMClient for GeminiClient {
     }
 
     async fn generate_json(&self, prompt: &str) -> Result<AIResponse, AgentError> {
-        // Gemini API does not have a direct JSON mode like OpenAI.
-        // We'll just call the regular generate and hope for JSON in the response.
         self.generate(prompt).await
+    }
+
+    fn supports_native_tools(&self) -> bool {
+        true
+    }
+
+    async fn generate_with_tools(
+        &self,
+        prompt: &str,
+        tools: &[ToolDefinition],
+    ) -> Result<ToolUseResponse, AgentError> {
+        let gemini_tools = vec![GeminiToolSet {
+            function_declarations: tools
+                .iter()
+                .map(|t| GeminiFunction {
+                    name: t.name.clone(),
+                    description: t.description.clone(),
+                    parameters: t.parameters.clone(),
+                })
+                .collect(),
+        }];
+
+        let payload = GeminiRequest {
+            contents: vec![Content {
+                parts: vec![RequestPart {
+                    text: prompt.to_string(),
+                }],
+            }],
+            tools: Some(gemini_tools),
+        };
+
+        let response_data = self.send_raw_request(payload).await?;
+        let (input_tokens, output_tokens, cost) = self.extract_usage(&response_data);
+
+        let mut text_content = None;
+        let mut tool_call = None;
+
+        if let Some(candidate) = response_data.candidates.into_iter().next() {
+            for part in candidate.content.parts {
+                if let Some(fc) = part.function_call {
+                    tool_call = Some(ToolCall {
+                        id: None,
+                        name: fc.name,
+                        arguments: fc.args,
+                    });
+                } else if let Some(text) = part.text {
+                    text_content = Some(text);
+                }
+            }
+        }
+
+        Ok(ToolUseResponse {
+            thinking: None,
+            tool_call,
+            text_content,
+            input_tokens,
+            output_tokens,
+            cost,
+            model: self.model.clone(),
+            provider: "Gemini".to_string(),
+        })
     }
 
     fn get_model_info(&self) -> ModelInfo {

@@ -7,7 +7,7 @@ use crate::{
     cost_tracker::CostTracker,
     error::AgentError,
     event::{Event, EventKind, EventStream},
-    llm::LLMClient,
+    llm::{LLMClient, StreamSender, ToolDefinition},
     safety::{Approval, SafetyGuard},
     tools::ToolRegistry,
 };
@@ -20,6 +20,7 @@ pub struct ReactAgent {
     cost_tracker: Arc<CostTracker>,
     events: EventStream,
     config: Arc<AppConfig>,
+    stream_sender: Option<StreamSender>,
 }
 
 #[derive(Debug)]
@@ -52,6 +53,7 @@ impl ReactAgent {
             cost_tracker,
             events: EventStream::new(),
             config,
+            stream_sender: None,
         }
     }
 
@@ -61,8 +63,31 @@ impl ReactAgent {
         self
     }
 
+    /// Attach a streaming sender for token-by-token output.
+    pub fn with_stream(mut self, sender: StreamSender) -> Self {
+        self.stream_sender = Some(sender);
+        self
+    }
+
     pub fn events(&self) -> &EventStream {
         &self.events
+    }
+
+    /// Build tool definitions including the "finish" pseudo-tool.
+    fn tool_definitions_with_finish(&self) -> Vec<ToolDefinition> {
+        let mut defs = self.tool_registry.tool_definitions();
+        defs.push(ToolDefinition {
+            name: "finish".to_string(),
+            description: "Call this when the task is complete. Provide a summary of what was accomplished.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "summary": { "type": "string", "description": "Description of what was accomplished" }
+                },
+                "required": ["summary"]
+            }),
+        });
+        defs
     }
 
     pub async fn run(&mut self, goal: &str) -> Result<String, AgentError> {
@@ -70,6 +95,13 @@ impl ReactAgent {
             goal: goal.to_string(),
         }));
         info!("Starting ReAct loop for goal: {}", goal);
+
+        let use_native_tools = self.llm_client.supports_native_tools();
+        let tool_defs = if use_native_tools {
+            self.tool_definitions_with_finish()
+        } else {
+            Vec::new()
+        };
 
         for iteration in 0..self.config.max_iterations {
             info!("Iteration {}/{}", iteration + 1, self.config.max_iterations);
@@ -81,25 +113,91 @@ impl ReactAgent {
                 .build_context(&self.events, &system_prompt);
             let full_prompt = format!("{}\n\n## Conversation History\n{}", system_prompt, context);
 
-            // Call LLM
-            let response = self.llm_client.generate_json(&full_prompt).await?;
-            self.cost_tracker.add_cost(response.cost);
+            // Call LLM — native tools or JSON fallback
+            let action = if use_native_tools {
+                let response = if let Some(ref sender) = self.stream_sender {
+                    self.llm_client
+                        .generate_with_tools_stream(&full_prompt, &tool_defs, sender.clone())
+                        .await?
+                } else {
+                    self.llm_client
+                        .generate_with_tools(&full_prompt, &tool_defs)
+                        .await?
+                };
+                self.cost_tracker.add_cost(response.cost);
 
-            self.events.push(Event::new(EventKind::LLMResponse {
-                provider: response.provider.clone(),
-                content: response.content.clone(),
-                input_tokens: response.input_tokens,
-                output_tokens: response.output_tokens,
-                cost: response.cost,
-            }));
+                let content_for_log = response
+                    .text_content
+                    .clone()
+                    .or_else(|| {
+                        response
+                            .tool_call
+                            .as_ref()
+                            .map(|tc| format!("tool_use: {}", tc.name))
+                    })
+                    .unwrap_or_default();
 
-            // Parse action
-            let action = match self.parse_action(&response.content) {
-                Ok(action) => action,
-                Err(e) => {
-                    self.events
-                        .push(Event::error(format!("Failed to parse LLM response: {}", e)));
+                self.events.push(Event::new(EventKind::LLMResponse {
+                    provider: response.provider.clone(),
+                    content: content_for_log,
+                    input_tokens: response.input_tokens,
+                    output_tokens: response.output_tokens,
+                    cost: response.cost,
+                }));
+
+                // Convert ToolUseResponse to AgentAction
+                if let Some(tc) = response.tool_call {
+                    if tc.name == "finish" {
+                        let summary = tc
+                            .arguments
+                            .get("summary")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("Task completed")
+                            .to_string();
+                        AgentAction::Finish {
+                            thought: response.thinking.unwrap_or_default(),
+                            summary,
+                        }
+                    } else {
+                        AgentAction::ToolCall {
+                            thought: response.thinking.unwrap_or_default(),
+                            tool_name: tc.name,
+                            parameters: tc.arguments,
+                        }
+                    }
+                } else if let Some(text) = response.text_content {
+                    // Text-only response — try parsing as JSON fallback
+                    match self.parse_action(&text) {
+                        Ok(action) => action,
+                        Err(_) => AgentAction::Finish {
+                            thought: response.thinking.unwrap_or_default(),
+                            summary: text,
+                        },
+                    }
+                } else {
+                    self.events.push(Event::error("Empty LLM response"));
                     continue;
+                }
+            } else {
+                // JSON fallback path (existing behavior)
+                let response = self.llm_client.generate_json(&full_prompt).await?;
+                self.cost_tracker.add_cost(response.cost);
+
+                self.events.push(Event::new(EventKind::LLMResponse {
+                    provider: response.provider.clone(),
+                    content: response.content.clone(),
+                    input_tokens: response.input_tokens,
+                    output_tokens: response.output_tokens,
+                    cost: response.cost,
+                }));
+
+                match self.parse_action(&response.content) {
+                    Ok(action) => action,
+                    Err(e) => {
+                        self.events
+                            .push(Event::error(format!("Failed to parse LLM response: {}", e)));
+                        continue;
+                    }
                 }
             };
 
@@ -184,7 +282,6 @@ impl ReactAgent {
     }
 
     fn build_system_prompt(&self) -> String {
-        let tool_descriptions = self.tool_registry.tool_descriptions();
         let project_instructions = self
             .config
             .project_instructions
@@ -192,8 +289,20 @@ impl ReactAgent {
             .map(|p| format!("\n\n## Project Instructions\n{}", p))
             .unwrap_or_default();
 
-        format!(
-            r#"You are a coding agent that solves programming tasks by reasoning step-by-step and using tools.
+        if self.llm_client.supports_native_tools() {
+            // Simplified prompt for native tool-use providers — tool descriptions
+            // are sent via the API's tools array, not embedded in the prompt.
+            format!(
+                r#"You are a coding agent that solves programming tasks by reasoning step-by-step and using tools.
+
+Think before acting. Use the simplest approach possible. If a tool fails, try an alternative.
+When done, call the "finish" tool with a summary.
+{project_instructions}"#
+            )
+        } else {
+            let tool_descriptions = self.tool_registry.tool_descriptions();
+            format!(
+                r#"You are a coding agent that solves programming tasks by reasoning step-by-step and using tools.
 
 ## Available Tools
 {tool_descriptions}
@@ -213,7 +322,8 @@ Important:
 - If a tool fails, try an alternative approach
 - When the task is done, use the "finish" action
 {project_instructions}"#
-        )
+            )
+        }
     }
 
     fn parse_action(&self, response: &str) -> Result<AgentAction, AgentError> {
@@ -264,7 +374,7 @@ Important:
 }
 
 /// Clean LLM response to extract JSON. Handles markdown fences and surrounding text.
-fn clean_json_response(response: &str) -> String {
+pub fn clean_json_response(response: &str) -> String {
     let trimmed = response.trim();
 
     // Strip markdown fences
@@ -358,12 +468,18 @@ mod tests {
     }
 
     fn make_agent_with_tools(responses: Vec<&str>) -> ReactAgent {
+        make_agent_with_tools_in(responses, std::env::temp_dir())
+    }
+
+    fn make_agent_with_tools_in(
+        responses: Vec<&str>,
+        workspace: impl Into<std::path::PathBuf>,
+    ) -> ReactAgent {
         let config = Arc::new(AppConfig::test_config());
         let cost_tracker = Arc::new(CostTracker::new());
         let llm = Arc::new(MockLLMClient::new(responses));
         let registry = crate::tools::create_default_registry(&config);
-        // Use /tmp as workspace root since tempfiles are created there
-        let safety = SafetyGuard::new(ApprovalMode::FullAuto, "/tmp");
+        let safety = SafetyGuard::new(ApprovalMode::FullAuto, workspace.into());
 
         ReactAgent::new(llm, registry, safety, config, cost_tracker)
     }
@@ -383,17 +499,21 @@ mod tests {
 
     #[tokio::test]
     async fn test_react_agent_single_tool_and_finish() {
-        let mut file = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut file, b"hello from file").unwrap();
-        let path = file.path().to_str().unwrap();
+        let dir = tempfile::TempDir::new().unwrap();
+        let file_path = dir.path().join("test.txt");
+        std::fs::write(&file_path, b"hello from file").unwrap();
+        let path = file_path.to_str().unwrap();
 
-        let mut agent = make_agent_with_tools(vec![
-            &format!(
-                r#"{{"thought": "Read the file", "action": "ReadFile", "parameters": {{"path": "{}"}}}}"#,
-                path
-            ),
-            r#"{"thought": "Done reading", "action": "finish", "summary": "Read the file successfully"}"#,
-        ]);
+        let mut agent = make_agent_with_tools_in(
+            vec![
+                &format!(
+                    r#"{{"thought": "Read the file", "action": "ReadFile", "parameters": {{"path": "{}"}}}}"#,
+                    path.replace('\\', "\\\\")
+                ),
+                r#"{"thought": "Done reading", "action": "finish", "summary": "Read the file successfully"}"#,
+            ],
+            dir.path(),
+        );
 
         let result = agent.run("read the file").await;
         assert!(result.is_ok());
@@ -423,10 +543,20 @@ mod tests {
 
     #[tokio::test]
     async fn test_react_agent_tool_error_continues() {
-        let mut agent = make_agent_with_tools(vec![
-            r#"{"thought": "Read nonexistent", "action": "ReadFile", "parameters": {"path": "/tmp/nonexistent_agent_test_file.txt"}}"#,
-            r#"{"thought": "That failed, finish", "action": "finish", "summary": "Handled error gracefully"}"#,
-        ]);
+        let dir = tempfile::TempDir::new().unwrap();
+        let nonexistent = dir.path().join("nonexistent_agent_test_file.txt");
+        let nonexistent_str = nonexistent.to_str().unwrap();
+
+        let mut agent = make_agent_with_tools_in(
+            vec![
+                &format!(
+                    r#"{{"thought": "Read nonexistent", "action": "ReadFile", "parameters": {{"path": "{}"}}}}"#,
+                    nonexistent_str.replace('\\', "\\\\")
+                ),
+                r#"{"thought": "That failed, finish", "action": "finish", "summary": "Handled error gracefully"}"#,
+            ],
+            dir.path(),
+        );
 
         let result = agent.run("handle errors").await;
         assert!(result.is_ok());

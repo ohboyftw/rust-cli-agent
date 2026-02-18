@@ -7,6 +7,7 @@ use log::{error, info};
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tokio::sync::mpsc;
 
 mod agent;
 mod config;
@@ -21,7 +22,7 @@ mod tools;
 
 use config::{AppConfig, ApprovalMode};
 use cost_tracker::CostTracker;
-use llm::{create_llm_client, LLMProvider};
+use llm::{create_llm_client, LLMProvider, StreamToken};
 use safety::SafetyGuard;
 use session::Session;
 use tools::create_default_registry;
@@ -45,6 +46,41 @@ struct Cli {
     /// Resume a previous session by file path
     #[arg(long)]
     resume: Option<String>,
+
+    /// Enable streaming output (token-by-token)
+    #[arg(long)]
+    stream: bool,
+}
+
+/// Spawn a task that prints streaming tokens to stdout.
+fn spawn_stream_printer(mut rx: mpsc::Receiver<StreamToken>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        while let Some(token) = rx.recv().await {
+            match token {
+                StreamToken::Text(text) => {
+                    print!("{}", text);
+                    let _ = io::stdout().flush();
+                }
+                StreamToken::Thinking(text) => {
+                    print!("{}", text.dimmed());
+                    let _ = io::stdout().flush();
+                }
+                StreamToken::ToolCallComplete(tc) => {
+                    println!("{} {}", "[tool]".blue(), tc.name);
+                }
+                StreamToken::Done {
+                    input_tokens,
+                    output_tokens,
+                    ..
+                } => {
+                    println!(
+                        "\n{}",
+                        format!("[tokens: {}in/{}out]", input_tokens, output_tokens).dimmed()
+                    );
+                }
+            }
+        }
+    })
 }
 
 #[tokio::main]
@@ -85,6 +121,9 @@ async fn main() -> Result<()> {
     println!("{} {}", "Provider:".bold(), cli.provider);
     println!("{} {}", "Approval:".bold(), config.approval_mode);
     println!("{} {}", "Max iter:".bold(), config.max_iterations);
+    if cli.stream {
+        println!("{} {}", "Stream:".bold(), "enabled");
+    }
     println!();
 
     // Handle session resume
@@ -102,7 +141,7 @@ async fn main() -> Result<()> {
         let safety = SafetyGuard::new(config.approval_mode, PathBuf::from(&config.workspace_root));
         let cost_tracker = Arc::new(CostTracker::new());
 
-        let mut agent = agent::ReactAgent::new(
+        let mut agent_builder = agent::ReactAgent::new(
             llm_client,
             tool_registry,
             safety,
@@ -110,6 +149,17 @@ async fn main() -> Result<()> {
             cost_tracker.clone(),
         )
         .with_events(session.events);
+
+        let _stream_handle = if cli.stream {
+            let (tx, rx) = mpsc::channel(256);
+            let handle = spawn_stream_printer(rx);
+            agent_builder = agent_builder.with_stream(tx);
+            Some(handle)
+        } else {
+            None
+        };
+
+        let mut agent = agent_builder;
 
         match agent.run(&session.goal).await {
             Ok(summary) => println!("{} {}", "Done:".green().bold(), summary),
@@ -149,13 +199,24 @@ async fn main() -> Result<()> {
         let safety = SafetyGuard::new(config.approval_mode, PathBuf::from(&config.workspace_root));
         let cost_tracker = Arc::new(CostTracker::new());
 
-        let mut agent = agent::ReactAgent::new(
+        let mut agent_builder = agent::ReactAgent::new(
             llm_client,
             tool_registry,
             safety,
             config.clone(),
             cost_tracker.clone(),
         );
+
+        let _stream_handle = if cli.stream {
+            let (tx, rx) = mpsc::channel(256);
+            let handle = spawn_stream_printer(rx);
+            agent_builder = agent_builder.with_stream(tx);
+            Some(handle)
+        } else {
+            None
+        };
+
+        let mut agent = agent_builder;
 
         // Create session for persistence
         let mut session = Session::new(goal);

@@ -17,7 +17,10 @@ pub use config::{AppConfig, ApprovalMode};
 pub use cost_tracker::CostTracker;
 pub use error::AgentError;
 pub use event::{Event, EventKind, EventStream};
-pub use llm::{create_llm_client, AIResponse, LLMClient, LLMProvider, ModelInfo};
+pub use llm::{
+    create_llm_client, AIResponse, LLMClient, LLMProvider, ModelInfo, StreamSender, StreamToken,
+    ToolCall, ToolDefinition, ToolUseResponse,
+};
 pub use safety::{Approval, SafetyGuard};
 pub use session::Session;
 pub use tools::{Tool, ToolOutput, ToolRegistry};

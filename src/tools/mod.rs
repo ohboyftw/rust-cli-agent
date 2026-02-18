@@ -88,6 +88,18 @@ impl ToolRegistry {
         tool.execute(params).await
     }
 
+    /// Convert registered tools to `ToolDefinition` structs for the LLM API.
+    pub fn tool_definitions(&self) -> Vec<crate::llm::ToolDefinition> {
+        self.tools
+            .iter()
+            .map(|t| crate::llm::ToolDefinition {
+                name: t.name().to_string(),
+                description: t.description().to_string(),
+                parameters: t.parameters_schema(),
+            })
+            .collect()
+    }
+
     /// Build tool descriptions for the LLM system prompt
     pub fn tool_descriptions(&self) -> String {
         let mut desc = String::new();

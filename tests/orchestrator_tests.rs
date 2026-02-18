@@ -129,23 +129,24 @@ async fn test_react_agent_finish_immediately() {
 
 #[tokio::test]
 async fn test_react_agent_with_tool_call() {
-    let temp_file = tempfile::NamedTempFile::new().unwrap();
-    std::fs::write(temp_file.path(), "file content here").unwrap();
-    let path = temp_file.path().to_str().unwrap();
+    let dir = tempfile::TempDir::new().unwrap();
+    let file_path = dir.path().join("test_content.txt");
+    std::fs::write(&file_path, "file content here").unwrap();
+    let path = file_path.to_str().unwrap();
 
     let config = Arc::new(test_config());
     let cost_tracker = Arc::new(CostTracker::new());
     let mock_client = Arc::new(MockLLMClient::new(vec![
         format!(
             r#"{{"thought": "Read the file", "action": "ReadFile", "parameters": {{"path": "{}"}}}}"#,
-            path
+            path.replace('\\', "\\\\")
         ),
         r#"{"thought": "Done", "action": "finish", "summary": "Read file successfully"}"#
             .to_string(),
     ]));
 
     let registry = cli_coding_agent::tools::create_default_registry(&config);
-    let safety = SafetyGuard::new(ApprovalMode::FullAuto, "/tmp");
+    let safety = SafetyGuard::new(ApprovalMode::FullAuto, dir.path());
 
     let mut agent = ReactAgent::new(mock_client.clone(), registry, safety, config, cost_tracker);
     let result = agent.run("read a file").await;
@@ -204,15 +205,22 @@ async fn test_react_agent_cost_tracking() {
 
 #[tokio::test]
 async fn test_react_agent_tool_error_continues() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let nonexistent = dir.path().join("nonexistent_agent_test_file.txt");
+    let nonexistent_str = nonexistent.to_str().unwrap();
+
     let config = Arc::new(test_config());
     let cost_tracker = Arc::new(CostTracker::new());
     let mock_client = Arc::new(MockLLMClient::new(vec![
-        r#"{"thought": "Read nonexistent", "action": "ReadFile", "parameters": {"path": "/tmp/nonexistent_agent_test_file.txt"}}"#.to_string(),
+        format!(
+            r#"{{"thought": "Read nonexistent", "action": "ReadFile", "parameters": {{"path": "{}"}}}}"#,
+            nonexistent_str.replace('\\', "\\\\")
+        ),
         r#"{"thought": "That failed, finish", "action": "finish", "summary": "Handled error gracefully"}"#.to_string(),
     ]));
 
     let registry = cli_coding_agent::tools::create_default_registry(&config);
-    let safety = SafetyGuard::new(ApprovalMode::FullAuto, "/tmp");
+    let safety = SafetyGuard::new(ApprovalMode::FullAuto, dir.path());
 
     let mut agent = ReactAgent::new(mock_client, registry, safety, config, cost_tracker);
     let result = agent.run("handle errors").await;

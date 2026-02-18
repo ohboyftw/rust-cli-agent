@@ -40,14 +40,15 @@ impl Tool for ListFilesTool {
             .into_iter()
             .filter_map(|e| e.ok())
         {
-            let path_str = entry.path().display().to_string();
-            if path_str.contains("/.git/")
-                || path_str.contains("/target/")
-                || path_str.contains("/node_modules/")
-                || path_str.ends_with("/.git")
-            {
+            // Use component-based filtering to work on both Unix and Windows
+            let dominated = entry.path().components().any(|c| {
+                matches!(c, std::path::Component::Normal(s)
+                    if s == ".git" || s == "target" || s == "node_modules")
+            });
+            if dominated {
                 continue;
             }
+            let path_str = entry.path().display().to_string();
             files.push(path_str);
         }
 

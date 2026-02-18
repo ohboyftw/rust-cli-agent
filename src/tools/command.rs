@@ -24,7 +24,7 @@ impl Tool for RunCommandTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a shell command. Runs via 'sh -c' with a timeout. \
+        "Execute a shell command with a timeout. \
          Returns stdout on success or stdout+stderr on failure."
     }
 
@@ -47,12 +47,16 @@ impl Tool for RunCommandTool {
         let timeout = std::time::Duration::from_secs(self.timeout_secs);
 
         let output_result = tokio::time::timeout(timeout, async {
-            tokio::process::Command::new("sh")
-                .arg("-c")
-                .arg(command)
-                .current_dir(&self.working_dir)
-                .output()
-                .await
+            let mut cmd = if cfg!(target_os = "windows") {
+                let mut c = tokio::process::Command::new("cmd");
+                c.arg("/C").arg(command);
+                c
+            } else {
+                let mut c = tokio::process::Command::new("sh");
+                c.arg("-c").arg(command);
+                c
+            };
+            cmd.current_dir(&self.working_dir).output().await
         })
         .await;
 
@@ -110,7 +114,12 @@ mod tests {
     #[tokio::test]
     async fn test_run_command_failure() {
         let tool = test_tool();
-        let result = tool.execute(serde_json::json!({"command": "false"})).await;
+        let cmd = if cfg!(target_os = "windows") {
+            "exit 1"
+        } else {
+            "false"
+        };
+        let result = tool.execute(serde_json::json!({"command": cmd})).await;
         let output = result.unwrap();
         assert!(output.content.contains("Command failed"));
     }
@@ -118,9 +127,12 @@ mod tests {
     #[tokio::test]
     async fn test_run_command_timeout() {
         let tool = RunCommandTool::new(1, PathBuf::from("."));
-        let result = tool
-            .execute(serde_json::json!({"command": "sleep 10"}))
-            .await;
+        let cmd = if cfg!(target_os = "windows") {
+            "ping -n 11 127.0.0.1"
+        } else {
+            "sleep 10"
+        };
+        let result = tool.execute(serde_json::json!({"command": cmd})).await;
         assert!(result.is_err());
         match result.unwrap_err() {
             AgentError::ToolTimeout(secs) => assert_eq!(secs, 1),
@@ -142,9 +154,12 @@ mod tests {
     #[tokio::test]
     async fn test_run_command_captures_stderr() {
         let tool = test_tool();
-        let result = tool
-            .execute(serde_json::json!({"command": "echo error >&2"}))
-            .await;
+        let cmd = if cfg!(target_os = "windows") {
+            "echo error 1>&2"
+        } else {
+            "echo error >&2"
+        };
+        let result = tool.execute(serde_json::json!({"command": cmd})).await;
         let output = result.unwrap();
         assert!(output.content.contains("error"));
     }

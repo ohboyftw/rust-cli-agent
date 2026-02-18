@@ -94,22 +94,87 @@ impl ContextManager {
         }
 
         let middle_count = total.saturating_sub(9);
-        let mut tool_calls = 0;
-        let mut errors = 0;
+
+        // Extract structured info from compacted events
+        let mut files_read = Vec::new();
+        let mut files_written = Vec::new();
+        let mut commands_run = Vec::new();
+        let mut error_messages = Vec::new();
+        let mut tool_call_count = 0;
+
         for event in events.iter().skip(1).take(middle_count) {
             match &event.kind {
-                crate::event::EventKind::ToolCall { .. }
-                | crate::event::EventKind::ToolResult { .. } => tool_calls += 1,
-                crate::event::EventKind::Error { .. } => errors += 1,
+                crate::event::EventKind::ToolCall {
+                    tool_name,
+                    parameters,
+                } => {
+                    tool_call_count += 1;
+                    match tool_name.as_str() {
+                        "ReadFile" => {
+                            if let Some(p) = parameters.get("path").and_then(|v| v.as_str()) {
+                                files_read.push(p.to_string());
+                            }
+                        }
+                        "WriteFile" | "SearchReplace" => {
+                            if let Some(p) = parameters.get("path").and_then(|v| v.as_str()) {
+                                files_written.push(p.to_string());
+                            }
+                        }
+                        "RunCommand" => {
+                            if let Some(cmd) = parameters.get("command").and_then(|v| v.as_str()) {
+                                let truncated = if cmd.len() > 60 {
+                                    format!("{}...", &cmd[..60])
+                                } else {
+                                    cmd.to_string()
+                                };
+                                commands_run.push(truncated);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                crate::event::EventKind::ToolResult { .. } => {
+                    tool_call_count += 1;
+                }
+                crate::event::EventKind::Error { message } => {
+                    let truncated = if message.len() > 80 {
+                        format!("{}...", &message[..80])
+                    } else {
+                        message.clone()
+                    };
+                    error_messages.push(truncated);
+                }
                 _ => {}
             }
         }
 
+        // Build structured summary
+        let mut summary_parts = vec![format!(
+            "[COMPACTED: {} events, {} tool interactions]",
+            middle_count, tool_call_count
+        )];
+
+        // Deduplicate file lists
+        files_read.sort();
+        files_read.dedup();
+        files_written.sort();
+        files_written.dedup();
+
+        if !files_read.is_empty() {
+            summary_parts.push(format!("Read files: {}", files_read.join(", ")));
+        }
+        if !files_written.is_empty() {
+            summary_parts.push(format!("Wrote files: {}", files_written.join(", ")));
+        }
+        if !commands_run.is_empty() {
+            summary_parts.push(format!("Ran commands: {}", commands_run.join("; ")));
+        }
+        if !error_messages.is_empty() {
+            summary_parts.push(format!("Errors: {}", error_messages.join("; ")));
+        }
+
         if middle_count > 0 {
-            compacted.push(crate::event::Event::thought(format!(
-                "[COMPACTED: {} events summarized - {} tool interactions, {} errors]",
-                middle_count, tool_calls, errors
-            )));
+            compacted.push(crate::event::Event::thought(summary_parts.join("\n")));
         }
 
         let skip_count = if total > 8 { total - 8 } else { 1 };
@@ -260,6 +325,67 @@ mod tests {
                 assert_eq!(a, b);
             }
             _ => panic!("Last events should match"),
+        }
+    }
+
+    #[test]
+    fn test_compact_preserves_file_paths_in_summary() {
+        let mgr = ContextManager::new(100_000);
+        let mut events = EventStream::new();
+        events.push(Event::new(EventKind::UserGoal {
+            goal: "refactor".into(),
+        }));
+
+        // Add tool interactions with file paths
+        events.push(Event::tool_call(
+            "ReadFile",
+            serde_json::json!({"path": "src/main.rs"}),
+        ));
+        events.push(Event::tool_result("ReadFile", true, "fn main() {}"));
+        events.push(Event::tool_call(
+            "WriteFile",
+            serde_json::json!({"path": "src/main.rs", "content": "fn main() { println!(\"hello\"); }"}),
+        ));
+        events.push(Event::tool_result("WriteFile", true, "ok"));
+        events.push(Event::tool_call(
+            "RunCommand",
+            serde_json::json!({"command": "cargo test"}),
+        ));
+        events.push(Event::tool_result("RunCommand", true, "test result: ok"));
+        events.push(Event::error("some warning"));
+
+        // Add enough events to trigger compaction
+        for i in 0..10 {
+            events.push(Event::thought(format!("filler thought {}", i)));
+        }
+
+        let compacted = mgr.compact_events(&events);
+
+        // Find the compaction summary
+        let events_vec: Vec<&Event> = compacted.iter().collect();
+        let summary_event = &events_vec[1]; // second event should be the summary
+        match &summary_event.kind {
+            EventKind::Thought { content } => {
+                assert!(
+                    content.contains("COMPACTED"),
+                    "Should contain COMPACTED marker"
+                );
+                assert!(
+                    content.contains("src/main.rs"),
+                    "Should preserve file path src/main.rs"
+                );
+                assert!(
+                    content.contains("Read files:"),
+                    "Should have Read files section"
+                );
+                assert!(
+                    content.contains("Wrote files:"),
+                    "Should have Wrote files section"
+                );
+                assert!(content.contains("cargo test"), "Should preserve command");
+                assert!(content.contains("Errors:"), "Should have Errors section");
+            }
+            _ => panic!("Expected Thought event with compaction summary"),
         }
     }
 

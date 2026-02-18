@@ -3,6 +3,19 @@ use std::path::{Path, PathBuf};
 use crate::config::ApprovalMode;
 use crate::error::AgentError;
 
+/// Strip Windows UNC path prefix (`\\?\`) that `canonicalize()` adds.
+/// On non-Windows platforms this is a no-op.
+fn strip_unc_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let s = path.to_string_lossy();
+        if let Some(stripped) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Approval {
     AutoApproved,
@@ -20,7 +33,9 @@ pub struct SafetyGuard {
 impl SafetyGuard {
     pub fn new(approval_mode: ApprovalMode, workspace_root: impl Into<PathBuf>) -> Self {
         let raw_root: PathBuf = workspace_root.into();
-        let workspace_root = std::fs::canonicalize(&raw_root).unwrap_or(raw_root);
+        let workspace_root = std::fs::canonicalize(&raw_root)
+            .map(strip_unc_prefix)
+            .unwrap_or(raw_root);
         Self {
             approval_mode,
             workspace_root,
@@ -41,7 +56,7 @@ impl SafetyGuard {
 
         // Try to canonicalize (works for existing paths)
         if let Ok(canonical) = std::fs::canonicalize(&absolute) {
-            return canonical.starts_with(&self.workspace_root);
+            return strip_unc_prefix(canonical).starts_with(&self.workspace_root);
         }
 
         // For non-existing paths, normalize manually
