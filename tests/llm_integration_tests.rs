@@ -28,6 +28,9 @@ fn base_config() -> AppConfig {
         tool_timeout_secs: 120,
         context_token_budget: 100_000,
         claude_code_path: None,
+        claude_code_automated_timeout_secs: 30,
+        claude_code_driver_turn_timeout_secs: 15,
+        claude_code_driver_max_turns: 5,
         project_instructions: None,
     }
 }

@@ -81,7 +81,19 @@ impl SafetyGuard {
             }
         }
 
-        // 2. Check if approval is needed
+        // 2. Claude Code interactive mode ALWAYS needs user approval
+        if tool_name == "ClaudeCode" {
+            if let Some(mode) = params.get("mode").and_then(|v| v.as_str()) {
+                if mode == "interactive" {
+                    return Ok(Approval::NeedsUserApproval {
+                        tool_name: tool_name.to_string(),
+                        description: format_tool_description(tool_name, params),
+                    });
+                }
+            }
+        }
+
+        // 3. Check if approval is needed
         if self.requires_approval(tool_name) {
             return Ok(Approval::NeedsUserApproval {
                 tool_name: tool_name.to_string(),
@@ -139,6 +151,10 @@ fn format_tool_description(tool_name: &str, params: &serde_json::Value) -> Strin
             format!("Edit file: {}", path)
         }
         "ClaudeCode" => {
+            let mode = params
+                .get("mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("automated");
             let prompt = params
                 .get("prompt")
                 .and_then(|v| v.as_str())
@@ -148,7 +164,13 @@ fn format_tool_description(tool_name: &str, params: &serde_json::Value) -> Strin
             } else {
                 prompt
             };
-            format!("Delegate to Claude Code: {}...", truncated)
+            match mode {
+                "interactive" => {
+                    "Launch Claude Code interactive session (takes over terminal)".to_string()
+                }
+                "driver" => format!("Drive Claude Code multi-turn: {}...", truncated),
+                _ => format!("Delegate to Claude Code: {}...", truncated),
+            }
         }
         _ => format!("{} {:?}", tool_name, params),
     }
@@ -303,5 +325,70 @@ mod tests {
         let desc =
             format_tool_description("RunCommand", &serde_json::json!({"command": "cargo test"}));
         assert!(desc.contains("cargo test"));
+    }
+
+    #[test]
+    fn test_interactive_mode_always_needs_approval_fullauto() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = SafetyGuard::new(ApprovalMode::FullAuto, dir.path());
+        let result = guard.check_tool_call(
+            "ClaudeCode",
+            &serde_json::json!({"prompt": "test", "mode": "interactive"}),
+        );
+        match result.unwrap() {
+            Approval::NeedsUserApproval { tool_name, .. } => {
+                assert_eq!(tool_name, "ClaudeCode");
+            }
+            _ => panic!("Interactive mode should always require approval"),
+        }
+    }
+
+    #[test]
+    fn test_automated_mode_fullauto_auto_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = SafetyGuard::new(ApprovalMode::FullAuto, dir.path());
+        let result = guard.check_tool_call(
+            "ClaudeCode",
+            &serde_json::json!({"prompt": "test", "mode": "automated"}),
+        );
+        assert_eq!(result.unwrap(), Approval::AutoApproved);
+    }
+
+    #[test]
+    fn test_driver_mode_fullauto_auto_approved() {
+        let dir = tempfile::tempdir().unwrap();
+        let guard = SafetyGuard::new(ApprovalMode::FullAuto, dir.path());
+        let result = guard.check_tool_call(
+            "ClaudeCode",
+            &serde_json::json!({"prompt": "test", "mode": "driver"}),
+        );
+        assert_eq!(result.unwrap(), Approval::AutoApproved);
+    }
+
+    #[test]
+    fn test_format_tool_description_interactive() {
+        let desc = format_tool_description(
+            "ClaudeCode",
+            &serde_json::json!({"prompt": "test", "mode": "interactive"}),
+        );
+        assert!(desc.contains("interactive session"));
+        assert!(desc.contains("takes over terminal"));
+    }
+
+    #[test]
+    fn test_format_tool_description_driver() {
+        let desc = format_tool_description(
+            "ClaudeCode",
+            &serde_json::json!({"prompt": "analyze code", "mode": "driver"}),
+        );
+        assert!(desc.contains("Drive Claude Code"));
+        assert!(desc.contains("analyze code"));
+    }
+
+    #[test]
+    fn test_format_tool_description_automated_default() {
+        let desc = format_tool_description("ClaudeCode", &serde_json::json!({"prompt": "fix bug"}));
+        assert!(desc.contains("Delegate to Claude Code"));
+        assert!(desc.contains("fix bug"));
     }
 }

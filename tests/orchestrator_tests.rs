@@ -102,6 +102,9 @@ fn test_config() -> AppConfig {
         tool_timeout_secs: 30,
         context_token_budget: 50_000,
         claude_code_path: None,
+        claude_code_automated_timeout_secs: 30,
+        claude_code_driver_turn_timeout_secs: 15,
+        claude_code_driver_max_turns: 5,
         project_instructions: None,
     }
 }

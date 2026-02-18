@@ -64,6 +64,9 @@ pub struct AppConfig {
 
     // Claude Code integration
     pub claude_code_path: Option<String>,
+    pub claude_code_automated_timeout_secs: u64,
+    pub claude_code_driver_turn_timeout_secs: u64,
+    pub claude_code_driver_max_turns: u32,
 
     // Project instructions
     pub project_instructions: Option<String>,
@@ -110,6 +113,18 @@ impl AppConfig {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(100_000),
             claude_code_path: std::env::var("CLAUDE_CODE_PATH").ok(),
+            claude_code_automated_timeout_secs: std::env::var("CLAUDE_CODE_AUTOMATED_TIMEOUT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(600),
+            claude_code_driver_turn_timeout_secs: std::env::var("CLAUDE_CODE_DRIVER_TURN_TIMEOUT")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(180),
+            claude_code_driver_max_turns: std::env::var("CLAUDE_CODE_DRIVER_MAX_TURNS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(10),
             project_instructions,
         })
     }
@@ -139,6 +154,9 @@ impl AppConfig {
             tool_timeout_secs: 30,
             context_token_budget: 50_000,
             claude_code_path: None,
+            claude_code_automated_timeout_secs: 30,
+            claude_code_driver_turn_timeout_secs: 15,
+            claude_code_driver_max_turns: 5,
             project_instructions: None,
         }
     }
@@ -254,6 +272,9 @@ mod tests {
         std::env::remove_var("TOOL_TIMEOUT_SECS");
         std::env::remove_var("CONTEXT_TOKEN_BUDGET");
         std::env::remove_var("CLAUDE_CODE_PATH");
+        std::env::remove_var("CLAUDE_CODE_AUTOMATED_TIMEOUT");
+        std::env::remove_var("CLAUDE_CODE_DRIVER_TURN_TIMEOUT");
+        std::env::remove_var("CLAUDE_CODE_DRIVER_MAX_TURNS");
         std::env::remove_var("OLLAMA_BASE_URL");
         std::env::remove_var("OLLAMA_MODEL");
 
@@ -263,6 +284,9 @@ mod tests {
         assert_eq!(config.tool_timeout_secs, 120);
         assert_eq!(config.context_token_budget, 100_000);
         assert_eq!(config.ollama_base_url, "http://localhost:11434");
+        assert_eq!(config.claude_code_automated_timeout_secs, 600);
+        assert_eq!(config.claude_code_driver_turn_timeout_secs, 180);
+        assert_eq!(config.claude_code_driver_max_turns, 10);
     }
 
     #[test]
@@ -280,5 +304,8 @@ mod tests {
         std::env::remove_var("APPROVAL_MODE");
         std::env::remove_var("MAX_ITERATIONS");
         std::env::remove_var("TOOL_TIMEOUT_SECS");
+        std::env::remove_var("CLAUDE_CODE_AUTOMATED_TIMEOUT");
+        std::env::remove_var("CLAUDE_CODE_DRIVER_TURN_TIMEOUT");
+        std::env::remove_var("CLAUDE_CODE_DRIVER_MAX_TURNS");
     }
 }

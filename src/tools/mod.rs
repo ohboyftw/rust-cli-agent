@@ -16,6 +16,7 @@ pub mod write;
 pub struct ToolOutput {
     pub content: String,
     pub truncated: bool,
+    pub metadata: Option<serde_json::Value>,
 }
 
 impl ToolOutput {
@@ -23,6 +24,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             truncated: false,
+            metadata: None,
         }
     }
 
@@ -30,7 +32,13 @@ impl ToolOutput {
         Self {
             content: content.into(),
             truncated: true,
+            metadata: None,
         }
+    }
+
+    pub fn with_metadata(mut self, metadata: serde_json::Value) -> Self {
+        self.metadata = Some(metadata);
+        self
     }
 }
 
@@ -114,7 +122,9 @@ pub fn create_default_registry(config: &AppConfig) -> ToolRegistry {
     )));
     registry.register(Box::new(claude_code::ClaudeCodeTool::new(
         config.claude_code_path.clone(),
-        config.tool_timeout_secs,
+        config.claude_code_automated_timeout_secs,
+        config.claude_code_driver_turn_timeout_secs,
+        config.claude_code_driver_max_turns,
     )));
     registry.register(Box::new(list_files::ListFilesTool));
     registry

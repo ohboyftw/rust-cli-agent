@@ -45,10 +45,24 @@ pub enum EventKind {
     },
     ClaudeCodeDelegation {
         prompt: String,
+        #[serde(default)]
+        mode: String,
     },
     ClaudeCodeResult {
         output: String,
         success: bool,
+        #[serde(default)]
+        mode: String,
+        #[serde(default)]
+        turns: Option<u32>,
+        #[serde(default)]
+        duration_secs: Option<u64>,
+    },
+    ClaudeCodeDriverTurn {
+        turn_number: u32,
+        prompt: String,
+        output: String,
+        duration_secs: u64,
     },
 }
 
@@ -190,12 +204,50 @@ impl EventStream {
                     let truncated = truncate_safe(content, 300);
                     format!("[LLM_RESP] {} -> {}\n", provider, truncated)
                 }
-                EventKind::ClaudeCodeDelegation { prompt } => {
-                    format!("[DELEGATE:CLAUDE_CODE] {}\n", truncate_safe(prompt, 300))
+                EventKind::ClaudeCodeDelegation { prompt, mode } => {
+                    let mode_tag = if mode.is_empty() {
+                        "auto"
+                    } else {
+                        mode.as_str()
+                    };
+                    format!(
+                        "[DELEGATE:CLAUDE_CODE:{}] {}\n",
+                        mode_tag,
+                        truncate_safe(prompt, 300)
+                    )
                 }
-                EventKind::ClaudeCodeResult { output, success } => {
+                EventKind::ClaudeCodeResult {
+                    output,
+                    success,
+                    mode,
+                    turns,
+                    ..
+                } => {
                     let status = if *success { "OK" } else { "FAIL" };
-                    format!("[CLAUDE_CODE:{}] {}\n", status, truncate_safe(output, 500))
+                    let mode_tag = if mode.is_empty() {
+                        "auto"
+                    } else {
+                        mode.as_str()
+                    };
+                    let turn_info = turns.map(|t| format!(" ({} turns)", t)).unwrap_or_default();
+                    format!(
+                        "[CLAUDE_CODE:{}:{}{}] {}\n",
+                        mode_tag,
+                        status,
+                        turn_info,
+                        truncate_safe(output, 500)
+                    )
+                }
+                EventKind::ClaudeCodeDriverTurn {
+                    turn_number,
+                    output,
+                    ..
+                } => {
+                    format!(
+                        "[CLAUDE_CODE_TURN:{}] {}\n",
+                        turn_number,
+                        truncate_safe(output, 200)
+                    )
                 }
             };
 
@@ -406,5 +458,117 @@ mod tests {
         stream.push(Event::thought("b"));
         let collected: Vec<&Event> = stream.iter().collect();
         assert_eq!(collected.len(), 2);
+    }
+
+    #[test]
+    fn test_claude_code_delegation_with_mode_serialization() {
+        let event = Event::new(EventKind::ClaudeCodeDelegation {
+            prompt: "fix the bug".into(),
+            mode: "driver".into(),
+        });
+        let json = serde_json::to_string(&event).unwrap();
+        let deserialized: Event = serde_json::from_str(&json).unwrap();
+        match &deserialized.kind {
+            EventKind::ClaudeCodeDelegation { prompt, mode } => {
+                assert_eq!(prompt, "fix the bug");
+                assert_eq!(mode, "driver");
+            }
+            _ => panic!("Expected ClaudeCodeDelegation"),
+        }
+    }
+
+    #[test]
+    fn test_claude_code_delegation_backward_compat() {
+        // Old serialized format without mode field should deserialize with default
+        let json = r#"{"id":"00000000-0000-0000-0000-000000000000","timestamp":"2024-01-01T00:00:00Z","kind":{"ClaudeCodeDelegation":{"prompt":"test"}}}"#;
+        let event: Event = serde_json::from_str(json).unwrap();
+        match &event.kind {
+            EventKind::ClaudeCodeDelegation { prompt, mode } => {
+                assert_eq!(prompt, "test");
+                assert_eq!(mode, "");
+            }
+            _ => panic!("Expected ClaudeCodeDelegation"),
+        }
+    }
+
+    #[test]
+    fn test_claude_code_result_with_turns_serialization() {
+        let event = Event::new(EventKind::ClaudeCodeResult {
+            output: "all done".into(),
+            success: true,
+            mode: "driver".into(),
+            turns: Some(3),
+            duration_secs: Some(45),
+        });
+        let json = serde_json::to_string(&event).unwrap();
+        let deserialized: Event = serde_json::from_str(&json).unwrap();
+        match &deserialized.kind {
+            EventKind::ClaudeCodeResult {
+                output,
+                success,
+                mode,
+                turns,
+                duration_secs,
+            } => {
+                assert_eq!(output, "all done");
+                assert!(success);
+                assert_eq!(mode, "driver");
+                assert_eq!(*turns, Some(3));
+                assert_eq!(*duration_secs, Some(45));
+            }
+            _ => panic!("Expected ClaudeCodeResult"),
+        }
+    }
+
+    #[test]
+    fn test_claude_code_driver_turn_serialization() {
+        let event = Event::new(EventKind::ClaudeCodeDriverTurn {
+            turn_number: 2,
+            prompt: "continue".into(),
+            output: "step 2 done".into(),
+            duration_secs: 12,
+        });
+        let json = serde_json::to_string(&event).unwrap();
+        let deserialized: Event = serde_json::from_str(&json).unwrap();
+        match &deserialized.kind {
+            EventKind::ClaudeCodeDriverTurn {
+                turn_number,
+                prompt,
+                output,
+                duration_secs,
+            } => {
+                assert_eq!(*turn_number, 2);
+                assert_eq!(prompt, "continue");
+                assert_eq!(output, "step 2 done");
+                assert_eq!(*duration_secs, 12);
+            }
+            _ => panic!("Expected ClaudeCodeDriverTurn"),
+        }
+    }
+
+    #[test]
+    fn test_render_context_claude_code_driver_events() {
+        let mut stream = EventStream::new();
+        stream.push(Event::new(EventKind::ClaudeCodeDelegation {
+            prompt: "analyze code".into(),
+            mode: "driver".into(),
+        }));
+        stream.push(Event::new(EventKind::ClaudeCodeDriverTurn {
+            turn_number: 1,
+            prompt: "analyze code".into(),
+            output: "found issues".into(),
+            duration_secs: 5,
+        }));
+        stream.push(Event::new(EventKind::ClaudeCodeResult {
+            output: "analysis complete".into(),
+            success: true,
+            mode: "driver".into(),
+            turns: Some(1),
+            duration_secs: Some(5),
+        }));
+        let context = stream.render_context(10_000);
+        assert!(context.contains("[DELEGATE:CLAUDE_CODE:driver]"));
+        assert!(context.contains("[CLAUDE_CODE_TURN:1]"));
+        assert!(context.contains("[CLAUDE_CODE:driver:OK (1 turns)]"));
     }
 }
