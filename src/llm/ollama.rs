@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{LLMClient, AIResponse, ModelInfo};
+use super::{AIResponse, LLMClient, ModelInfo};
 use crate::error::AgentError;
 
 pub struct OllamaClient {
@@ -39,7 +39,7 @@ impl OllamaClient {
 impl LLMClient for OllamaClient {
     async fn generate(&self, prompt: &str) -> Result<AIResponse, AgentError> {
         let url = format!("{}/api/generate", self.base_url);
-        
+
         let request_payload = OllamaRequest {
             model: &self.model,
             prompt,
@@ -55,7 +55,10 @@ impl LLMClient for OllamaClient {
 
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!("Ollama API Error: {}", error_body)));
+            return Err(AgentError::LLMError(format!(
+                "Ollama API Error: {}",
+                error_body
+            )));
         }
 
         let response_data: OllamaResponse = response.json().await?;
@@ -79,8 +82,7 @@ impl LLMClient for OllamaClient {
         self.generate(prompt).await
     }
 
-    async fn get_model_info(&self) -> ModelInfo {
-        // Ollama models are typically free or self-hosted, so cost is 0.
+    fn get_model_info(&self) -> ModelInfo {
         ModelInfo {
             name: self.model.clone(),
             input_cost_per_token: 0.0,
@@ -88,9 +90,7 @@ impl LLMClient for OllamaClient {
         }
     }
 
-    fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> f64 {
-        let model_info = futures::executor::block_on(self.get_model_info());
-        (input_tokens as f64 * model_info.input_cost_per_token) +
-        (output_tokens as f64 * model_info.output_cost_per_token)
+    fn calculate_cost(&self, _input_tokens: u32, _output_tokens: u32) -> f64 {
+        0.0 // Ollama is self-hosted, no cost
     }
 }

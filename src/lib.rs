@@ -1,22 +1,23 @@
-//! rust-cli-agent - A sophisticated CLI coding assistant
-//!
-//! This crate provides a multi-provider AI coding assistant that can understand goals,
-//! create plans, and execute them using various tools and LLM providers.
+//! rust-cli-agent v2.0 - A ReAct-based CLI coding agent with safety layer and Claude Code integration
+#![allow(dead_code)]
 
-pub mod agents;
+pub mod agent;
 pub mod config;
-pub mod error;
-pub mod llm;
-pub mod orchestrator;
-pub mod state;
-pub mod tools;
+pub mod context;
 pub mod cost_tracker;
+pub mod error;
+pub mod event;
+pub mod llm;
+pub mod safety;
+pub mod session;
+pub mod tools;
 
-// Re-export commonly used types for easier access in tests and external usage
-pub use config::AppConfig;
-pub use error::AgentError;
-pub use llm::{create_llm_client, LLMClient, LLMProvider, AIResponse, ModelInfo};
-pub use orchestrator::Orchestrator;
-pub use state::AppState;
-pub use tools::{run_tool, Tool, ToolResult, Decision, get_decision_prompt};
+pub use agent::ReactAgent;
+pub use config::{AppConfig, ApprovalMode};
 pub use cost_tracker::CostTracker;
+pub use error::AgentError;
+pub use event::{Event, EventKind, EventStream};
+pub use llm::{create_llm_client, AIResponse, LLMClient, LLMProvider, ModelInfo};
+pub use safety::{Approval, SafetyGuard};
+pub use session::Session;
+pub use tools::{Tool, ToolOutput, ToolRegistry};

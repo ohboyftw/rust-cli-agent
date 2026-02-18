@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{LLMClient, AIResponse, ModelInfo};
+use super::{AIResponse, LLMClient, ModelInfo};
 use crate::error::AgentError;
 
 pub struct GeminiClient {
@@ -57,6 +57,7 @@ struct PromptFeedback {
 struct UsageMetadata {
     prompt_token_count: u32,
     candidates_token_count: u32,
+    #[allow(dead_code)]
     total_token_count: u32,
 }
 
@@ -73,8 +74,11 @@ impl GeminiClient {
 #[async_trait]
 impl LLMClient for GeminiClient {
     async fn generate(&self, prompt: &str) -> Result<AIResponse, AgentError> {
-        let url = format!("https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}", self.model, self.api_key);
-        
+        let url = format!(
+            "https://generativelanguage.googleapis.com/v1beta/models/{}:generateContent?key={}",
+            self.model, self.api_key
+        );
+
         let request_payload = GeminiRequest {
             contents: vec![Content {
                 parts: vec![Part { text: prompt }],
@@ -90,14 +94,20 @@ impl LLMClient for GeminiClient {
 
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!("Gemini API Error: {}", error_body)));
+            return Err(AgentError::LLMError(format!(
+                "Gemini API Error: {}",
+                error_body
+            )));
         }
 
         let response_data: GeminiResponse = response.json().await?;
 
         if let Some(feedback) = response_data.prompt_feedback {
             if let Some(reason) = feedback.block_reason {
-                return Err(AgentError::LLMError(format!("Gemini API blocked prompt: {}", reason)));
+                return Err(AgentError::LLMError(format!(
+                    "Gemini API blocked prompt: {}",
+                    reason
+                )));
             }
         }
 
@@ -107,7 +117,9 @@ impl LLMClient for GeminiClient {
             .next()
             .and_then(|c| c.content.parts.into_iter().next())
             .map(|p| p.text)
-            .ok_or_else(|| AgentError::ResponseParseError("No content in Gemini response".to_string()))?;
+            .ok_or_else(|| {
+                AgentError::ResponseParseError("No content in Gemini response".to_string())
+            })?;
 
         let (input_tokens, output_tokens) = if let Some(usage) = response_data.usage_metadata {
             (usage.prompt_token_count, usage.candidates_token_count)
@@ -133,18 +145,17 @@ impl LLMClient for GeminiClient {
         self.generate(prompt).await
     }
 
-    async fn get_model_info(&self) -> ModelInfo {
-        // These are example costs for gemini-1.5-flash-2.5-pro. Real costs should be fetched or configured.
+    fn get_model_info(&self) -> ModelInfo {
         ModelInfo {
             name: self.model.clone(),
-            input_cost_per_token: 0.00000035, // Example: $0.35 per 1M tokens
-            output_cost_per_token: 0.00000105, // Example: $1.05 per 1M tokens
+            input_cost_per_token: 0.00000035,
+            output_cost_per_token: 0.00000105,
         }
     }
 
     fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> f64 {
-        let model_info = futures::executor::block_on(self.get_model_info());
-        (input_tokens as f64 * model_info.input_cost_per_token) +
-        (output_tokens as f64 * model_info.output_cost_per_token)
+        let info = self.get_model_info();
+        (input_tokens as f64 * info.input_cost_per_token)
+            + (output_tokens as f64 * info.output_cost_per_token)
     }
 }

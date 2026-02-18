@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{LLMClient, AIResponse, ModelInfo};
+use super::{AIResponse, LLMClient, ModelInfo};
 use crate::error::AgentError;
 
 pub struct DeepSeekClient {
@@ -43,6 +43,7 @@ struct ResponseMessage {
 struct Usage {
     prompt_tokens: u32,
     completion_tokens: u32,
+    #[allow(dead_code)]
     total_tokens: u32,
 }
 
@@ -61,7 +62,10 @@ impl LLMClient for DeepSeekClient {
     async fn generate(&self, prompt: &str) -> Result<AIResponse, AgentError> {
         let request_payload = DeepSeekRequest {
             model: &self.model,
-            messages: vec![Message { role: "user", content: prompt }],
+            messages: vec![Message {
+                role: "user",
+                content: prompt,
+            }],
         };
         self.send_request(request_payload).await
     }
@@ -70,24 +74,26 @@ impl LLMClient for DeepSeekClient {
         // DeepSeek API is compatible with OpenAI's JSON mode
         let request_payload = DeepSeekRequest {
             model: &self.model,
-            messages: vec![Message { role: "user", content: prompt }],
+            messages: vec![Message {
+                role: "user",
+                content: prompt,
+            }],
         };
         self.send_request(request_payload).await
     }
 
-    async fn get_model_info(&self) -> ModelInfo {
-        // These are example costs for deepseek-coder. Real costs should be fetched or configured.
+    fn get_model_info(&self) -> ModelInfo {
         ModelInfo {
             name: self.model.clone(),
-            input_cost_per_token: 0.0000001, // Example: $0.1 per 1M tokens
-            output_cost_per_token: 0.0000001, // Example: $0.1 per 1M tokens
+            input_cost_per_token: 0.0000001,
+            output_cost_per_token: 0.0000001,
         }
     }
 
     fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> f64 {
-        let model_info = futures::executor::block_on(self.get_model_info());
-        (input_tokens as f64 * model_info.input_cost_per_token) +
-        (output_tokens as f64 * model_info.output_cost_per_token)
+        let info = self.get_model_info();
+        (input_tokens as f64 * info.input_cost_per_token)
+            + (output_tokens as f64 * info.output_cost_per_token)
     }
 }
 
@@ -103,7 +109,10 @@ impl DeepSeekClient {
 
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!("DeepSeek API Error: {}", error_body)));
+            return Err(AgentError::LLMError(format!(
+                "DeepSeek API Error: {}",
+                error_body
+            )));
         }
 
         let response_data: DeepSeekResponse = response.json().await?;
@@ -113,7 +122,9 @@ impl DeepSeekClient {
             .into_iter()
             .next()
             .map(|c| c.message.content)
-            .ok_or_else(|| AgentError::ResponseParseError("No content in DeepSeek response".to_string()))?;
+            .ok_or_else(|| {
+                AgentError::ResponseParseError("No content in DeepSeek response".to_string())
+            })?;
 
         let input_tokens = response_data.usage.prompt_tokens;
         let output_tokens = response_data.usage.completion_tokens;

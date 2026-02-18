@@ -2,7 +2,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{LLMClient, AIResponse, ModelInfo};
+use super::{AIResponse, LLMClient, ModelInfo};
 use crate::error::AgentError;
 
 pub struct ClaudeClient {
@@ -57,7 +57,10 @@ impl LLMClient for ClaudeClient {
         let request_payload = ClaudeRequest {
             model: &self.model,
             max_tokens: 4096,
-            messages: vec![Message { role: "user", content: prompt }],
+            messages: vec![Message {
+                role: "user",
+                content: prompt,
+            }],
         };
         self.send_request(request_payload).await
     }
@@ -68,19 +71,18 @@ impl LLMClient for ClaudeClient {
         self.generate(prompt).await
     }
 
-    async fn get_model_info(&self) -> ModelInfo {
-        // These are example costs for claude-3-opus. Real costs should be fetched or configured.
+    fn get_model_info(&self) -> ModelInfo {
         ModelInfo {
             name: self.model.clone(),
-            input_cost_per_token: 0.000015, // Example: $15 per 1M tokens
-            output_cost_per_token: 0.000075, // Example: $75 per 1M tokens
+            input_cost_per_token: 0.000015,
+            output_cost_per_token: 0.000075,
         }
     }
 
     fn calculate_cost(&self, input_tokens: u32, output_tokens: u32) -> f64 {
-        let model_info = futures::executor::block_on(self.get_model_info());
-        (input_tokens as f64 * model_info.input_cost_per_token) +
-        (output_tokens as f64 * model_info.output_cost_per_token)
+        let info = self.get_model_info();
+        (input_tokens as f64 * info.input_cost_per_token)
+            + (output_tokens as f64 * info.output_cost_per_token)
     }
 }
 
@@ -97,7 +99,10 @@ impl ClaudeClient {
 
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!("Claude API Error: {}", error_body)));
+            return Err(AgentError::LLMError(format!(
+                "Claude API Error: {}",
+                error_body
+            )));
         }
 
         let response_data: ClaudeResponse = response.json().await?;
@@ -107,7 +112,9 @@ impl ClaudeClient {
             .into_iter()
             .next()
             .map(|c| c.text)
-            .ok_or_else(|| AgentError::ResponseParseError("No content in Claude response".to_string()))?;
+            .ok_or_else(|| {
+                AgentError::ResponseParseError("No content in Claude response".to_string())
+            })?;
 
         // Parse actual token usage from Claude API response
         let input_tokens = response_data.usage.input_tokens;
