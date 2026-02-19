@@ -32,9 +32,11 @@ pub enum AgentError {
     #[error("Safety violation: {0}")]
     SafetyError(String),
 
+    #[allow(dead_code)] // Used in approval flow
     #[error("Action denied by user: {0}")]
     ActionDenied(String),
 
+    #[allow(dead_code)] // Used in context management
     #[error("Context limit exceeded: used {used} tokens of {limit} budget")]
     ContextLimitExceeded { used: usize, limit: usize },
 
@@ -52,6 +54,25 @@ pub enum AgentError {
 
     #[error("Regex error: {0}")]
     RegexError(#[from] regex::Error),
+
+    #[error("Circuit breaker open after {0} consecutive failures")]
+    CircuitBreakerOpen(u32),
+
+    #[error("LLM HTTP error (status {status}): {message}")]
+    LLMHttpError { status: u16, message: String },
+}
+
+impl AgentError {
+    /// Whether this error is retryable (transient HTTP errors).
+    pub fn is_retryable(&self) -> bool {
+        match self {
+            AgentError::LLMHttpError { status, .. } => {
+                matches!(status, 429 | 502 | 503 | 504)
+            }
+            AgentError::RequestError(_) => true,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -119,7 +140,7 @@ mod tests {
         let agent_error: AgentError = io_error.into();
         match &agent_error {
             AgentError::IoError(_) => assert!(agent_error.to_string().contains("I/O error")),
-            _ => panic!("Expected IoError variant, got {:?}", agent_error),
+            _ => panic!("Expected IoError variant, got {agent_error:?}"),
         }
     }
 
@@ -157,7 +178,60 @@ mod tests {
     #[test]
     fn test_error_debug_format() {
         let error = AgentError::SafetyError("test".into());
-        let debug = format!("{:?}", error);
+        let debug = format!("{error:?}");
         assert!(debug.contains("SafetyError"));
+    }
+
+    #[test]
+    fn test_llm_http_error_display() {
+        let error = AgentError::LLMHttpError {
+            status: 429,
+            message: "rate limited".into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "LLM HTTP error (status 429): rate limited"
+        );
+    }
+
+    #[test]
+    fn test_is_retryable_429() {
+        let error = AgentError::LLMHttpError {
+            status: 429,
+            message: "rate limited".into(),
+        };
+        assert!(error.is_retryable());
+    }
+
+    #[test]
+    fn test_is_retryable_502_503_504() {
+        for status in [502, 503, 504] {
+            let error = AgentError::LLMHttpError {
+                status,
+                message: "server error".into(),
+            };
+            assert!(error.is_retryable(), "status {status} should be retryable");
+        }
+    }
+
+    #[test]
+    fn test_not_retryable_400_401() {
+        for status in [400, 401, 403, 404] {
+            let error = AgentError::LLMHttpError {
+                status,
+                message: "client error".into(),
+            };
+            assert!(
+                !error.is_retryable(),
+                "status {status} should NOT be retryable"
+            );
+        }
+    }
+
+    #[test]
+    fn test_not_retryable_other_variants() {
+        assert!(!AgentError::LLMError("test".into()).is_retryable());
+        assert!(!AgentError::ToolError("test".into()).is_retryable());
+        assert!(!AgentError::SafetyError("test".into()).is_retryable());
     }
 }

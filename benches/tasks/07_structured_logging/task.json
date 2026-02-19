@@ -1,0 +1,8 @@
+{
+  "id": "07",
+  "name": "Add tracing instrumentation",
+  "difficulty": "Medium",
+  "description": "Add `tracing` instrumentation to the `OrderService`. Use `#[instrument]` on each method, add `info!`/`warn!`/`error!` spans at key points: order creation, successful processing, validation failures, and not-found lookups.",
+  "scaffold_file": "scaffold.rs",
+  "test_file": "expected_test.rs"
+}

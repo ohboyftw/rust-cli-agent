@@ -63,8 +63,7 @@ impl Tool for RunCommandTool {
         match output_result {
             Err(_) => Err(AgentError::ToolTimeout(self.timeout_secs)),
             Ok(Err(e)) => Err(AgentError::ToolError(format!(
-                "Failed to execute command: {}",
-                e
+                "Failed to execute command: {e}"
             ))),
             Ok(Ok(output)) => {
                 let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -74,7 +73,7 @@ impl Tool for RunCommandTool {
                     if stderr.is_empty() {
                         stdout
                     } else {
-                        format!("{}\n[STDERR]: {}", stdout, stderr)
+                        format!("{stdout}\n[STDERR]: {stderr}")
                     }
                 } else {
                     let exit_code = output
@@ -82,8 +81,7 @@ impl Tool for RunCommandTool {
                         .code()
                         .map_or("unknown".to_string(), |c| c.to_string());
                     format!(
-                        "Command failed (exit code {}).\nSTDOUT:\n{}\nSTDERR:\n{}",
-                        exit_code, stdout, stderr
+                        "Command failed (exit code {exit_code}).\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}"
                     )
                 };
 
@@ -136,7 +134,7 @@ mod tests {
         assert!(result.is_err());
         match result.unwrap_err() {
             AgentError::ToolTimeout(secs) => assert_eq!(secs, 1),
-            e => panic!("Expected ToolTimeout, got {:?}", e),
+            e => panic!("Expected ToolTimeout, got {e:?}"),
         }
     }
 

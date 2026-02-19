@@ -10,7 +10,86 @@ mod claude;
 mod deepseek;
 mod gemini;
 mod ollama;
-mod openai;
+pub mod openai;
+mod openai_compat;
+
+// --- Multi-turn message types ---
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MessageRole {
+    System,
+    User,
+    Assistant,
+    ToolResult,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub role: MessageRole,
+    pub content: String,
+    pub tool_use_id: Option<String>,
+    pub tool_call: Option<ToolCall>,
+}
+
+impl Message {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::System,
+            content: content.into(),
+            tool_use_id: None,
+            tool_call: None,
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::User,
+            content: content.into(),
+            tool_use_id: None,
+            tool_call: None,
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: content.into(),
+            tool_use_id: None,
+            tool_call: None,
+        }
+    }
+
+    pub fn assistant_tool_call(tc: ToolCall) -> Self {
+        let content = format!("tool_use: {}", tc.name);
+        Self {
+            role: MessageRole::Assistant,
+            content,
+            tool_use_id: None,
+            tool_call: Some(tc),
+        }
+    }
+
+    /// Create an assistant message with a tool call and the original LLM text content.
+    /// Some providers (e.g. Minimax with `<think>` tags) require the content field
+    /// to be preserved alongside tool_calls in the conversation history.
+    pub fn assistant_tool_call_with_content(tc: ToolCall, text_content: String) -> Self {
+        Self {
+            role: MessageRole::Assistant,
+            content: text_content,
+            tool_use_id: None,
+            tool_call: Some(tc),
+        }
+    }
+
+    pub fn tool_result(tool_use_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: MessageRole::ToolResult,
+            content: content.into(),
+            tool_use_id: Some(tool_use_id.into()),
+            tool_call: None,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AIResponse {
@@ -50,11 +129,15 @@ pub struct ToolCall {
 #[derive(Debug, Clone)]
 pub struct ToolUseResponse {
     pub thinking: Option<String>,
+    /// Single tool call (first in list). Use `tool_calls` for parallel execution.
     pub tool_call: Option<ToolCall>,
+    /// All tool calls from the response (supports parallel tool calling).
+    pub tool_calls: Vec<ToolCall>,
     pub text_content: Option<String>,
     pub input_tokens: u32,
     pub output_tokens: u32,
     pub cost: f64,
+    #[allow(dead_code)] // Part of response metadata
     pub model: String,
     pub provider: String,
 }
@@ -70,6 +153,7 @@ pub enum StreamToken {
     Done {
         input_tokens: u32,
         output_tokens: u32,
+        #[allow(dead_code)]
         cost: f64,
     },
 }
@@ -92,6 +176,34 @@ pub trait LLMClient: Send + Sync {
     /// Whether this provider supports native tool-use APIs.
     fn supports_native_tools(&self) -> bool {
         false
+    }
+
+    /// Primary multi-turn method. Default flattens messages to a single prompt.
+    async fn generate_from_messages(&self, messages: &[Message]) -> Result<AIResponse, AgentError> {
+        let prompt = flatten_messages_to_prompt(messages);
+        self.generate(&prompt).await
+    }
+
+    /// Primary multi-turn method with tools. Default flattens messages to a single prompt.
+    async fn generate_with_tools_messages(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+    ) -> Result<ToolUseResponse, AgentError> {
+        let prompt = flatten_messages_to_prompt(messages);
+        self.generate_with_tools(&prompt, tools).await
+    }
+
+    /// Streaming multi-turn method with tools. Default falls back to non-streaming.
+    async fn generate_with_tools_stream_messages(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        sender: StreamSender,
+    ) -> Result<ToolUseResponse, AgentError> {
+        let prompt = flatten_messages_to_prompt(messages);
+        self.generate_with_tools_stream(&prompt, tools, sender)
+            .await
     }
 
     /// Generate a response with tool definitions. Default fallback embeds tool
@@ -140,9 +252,11 @@ pub trait LLMClient: Send + Sync {
             (None, Some(response.content.clone()))
         };
 
+        let tool_calls = tool_call.iter().cloned().collect();
         Ok(ToolUseResponse {
             thinking,
             tool_call,
+            tool_calls,
             text_content,
             input_tokens: response.input_tokens,
             output_tokens: response.output_tokens,
@@ -183,6 +297,22 @@ pub trait LLMClient: Send + Sync {
     }
 }
 
+/// Flatten a multi-turn message list into a single prompt string (for providers
+/// that don't natively support multi-turn conversation).
+pub fn flatten_messages_to_prompt(messages: &[Message]) -> String {
+    let mut parts = Vec::new();
+    for msg in messages {
+        let prefix = match msg.role {
+            MessageRole::System => "[SYSTEM]",
+            MessageRole::User => "[USER]",
+            MessageRole::Assistant => "[ASSISTANT]",
+            MessageRole::ToolResult => "[TOOL_RESULT]",
+        };
+        parts.push(format!("{prefix} {}", msg.content));
+    }
+    parts.join("\n\n")
+}
+
 #[derive(ValueEnum, Clone, Debug, Copy, PartialEq, Eq)]
 pub enum LLMProvider {
     OpenAI,
@@ -190,6 +320,10 @@ pub enum LLMProvider {
     Claude,
     DeepSeek,
     Ollama,
+    Minimax,
+    Moonshot,
+    Glm,
+    OpenRouter,
 }
 
 impl fmt::Display for LLMProvider {
@@ -200,6 +334,10 @@ impl fmt::Display for LLMProvider {
             LLMProvider::Claude => write!(f, "Claude"),
             LLMProvider::DeepSeek => write!(f, "DeepSeek"),
             LLMProvider::Ollama => write!(f, "Ollama"),
+            LLMProvider::Minimax => write!(f, "Minimax"),
+            LLMProvider::Moonshot => write!(f, "Moonshot"),
+            LLMProvider::Glm => write!(f, "GLM"),
+            LLMProvider::OpenRouter => write!(f, "OpenRouter"),
         }
     }
 }
@@ -253,5 +391,84 @@ pub fn create_llm_client(
             &config.ollama_base_url,
             &config.ollama_model,
         ))),
+        LLMProvider::Minimax => {
+            let api_key = config
+                .minimax_api_key
+                .clone()
+                .ok_or_else(|| AgentError::ApiKeyMissing("Minimax".to_string()))?;
+            let model = config
+                .minimax_model
+                .clone()
+                .unwrap_or_else(|| "MiniMax-M2.5".to_string());
+            Ok(Arc::new(openai_compat::OpenAICompatibleClient::new(
+                api_key,
+                model,
+                "https://api.minimax.io/v1/chat/completions".to_string(),
+                "Minimax".to_string(),
+                0.0000012,
+                0.0000012,
+                vec![],
+            )))
+        }
+        LLMProvider::Moonshot => {
+            let api_key = config
+                .moonshot_api_key
+                .clone()
+                .ok_or_else(|| AgentError::ApiKeyMissing("Moonshot".to_string()))?;
+            let model = config
+                .moonshot_model
+                .clone()
+                .unwrap_or_else(|| "moonshot-v1-8k".to_string());
+            Ok(Arc::new(openai_compat::OpenAICompatibleClient::new(
+                api_key,
+                model,
+                "https://api.moonshot.cn/v1/chat/completions".to_string(),
+                "Moonshot".to_string(),
+                0.0000012,
+                0.0000012,
+                vec![],
+            )))
+        }
+        LLMProvider::Glm => {
+            let api_key = config
+                .glm_api_key
+                .clone()
+                .ok_or_else(|| AgentError::ApiKeyMissing("GLM".to_string()))?;
+            let model = config
+                .glm_model
+                .clone()
+                .unwrap_or_else(|| "glm-4".to_string());
+            Ok(Arc::new(openai_compat::OpenAICompatibleClient::new(
+                api_key,
+                model,
+                "https://open.bigmodel.cn/api/paas/v4/chat/completions".to_string(),
+                "GLM".to_string(),
+                0.0000014,
+                0.0000014,
+                vec![],
+            )))
+        }
+        LLMProvider::OpenRouter => {
+            let api_key = config
+                .openrouter_api_key
+                .clone()
+                .ok_or_else(|| AgentError::ApiKeyMissing("OpenRouter".to_string()))?;
+            let model = config
+                .openrouter_model
+                .clone()
+                .unwrap_or_else(|| "anthropic/claude-3.5-sonnet".to_string());
+            Ok(Arc::new(openai_compat::OpenAICompatibleClient::new(
+                api_key,
+                model,
+                "https://openrouter.ai/api/v1/chat/completions".to_string(),
+                "OpenRouter".to_string(),
+                0.000003,
+                0.000015,
+                vec![(
+                    "HTTP-Referer".to_string(),
+                    "https://github.com/rust-cli-agent".to_string(),
+                )],
+            )))
+        }
     }
 }

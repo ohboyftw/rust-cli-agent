@@ -26,6 +26,12 @@ regex = "1.10"
 uuid = { version = "1.0", features = ["v4", "serde"] }
 tokio-stream = "0.1"
 bytes = "1.5"
+ratatui = "0.28"
+crossterm = "0.28"
+toml = "0.8"
+dirs = "5"
+notify = "6"
+clap_complete = "4.5"
 
 [dev-dependencies]
 tokio-test = "0.4"
@@ -34,3 +40,28 @@ tempfile = "3.8"
 serial_test = "3.0"
 wiremock = "0.5"
 test-log = "0.2"
+criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
+insta = { version = "1.38", features = ["yaml"] }
+assert_cmd = "2.0"
+predicates = "3.0"
+
+[features]
+bench = []
+
+[[bench]]
+name = "component_benchmarks"
+harness = false
+required-features = ["bench"]
+
+[[bench]]
+name = "agent_benchmarks"
+harness = false
+required-features = ["bench"]
+
+[[bin]]
+name = "rca"
+path = "src/main.rs"
+
+[[bin]]
+name = "api_bench"
+path = "src/bin/api_bench.rs"

@@ -13,6 +13,14 @@ fn test_config_for_tools() -> AppConfig {
         google_model: None,
         deepseek_api_key: None,
         deepseek_model: None,
+        minimax_api_key: None,
+        minimax_model: None,
+        moonshot_api_key: None,
+        moonshot_model: None,
+        glm_api_key: None,
+        glm_model: None,
+        openrouter_api_key: None,
+        openrouter_model: None,
         ollama_base_url: "http://localhost:11434".to_string(),
         ollama_model: "llama3".to_string(),
         brave_search_api_key: None,
@@ -26,6 +34,12 @@ fn test_config_for_tools() -> AppConfig {
         claude_code_driver_turn_timeout_secs: 15,
         claude_code_driver_max_turns: 5,
         project_instructions: None,
+        circuit_breaker_max_failures: 5,
+        circuit_breaker_timeout_secs: 60,
+        verify_command: None,
+        max_verify_retries: 3,
+        max_retries: 3,
+        initial_backoff_ms: 1000,
     }
 }
 
@@ -337,8 +351,7 @@ fn test_default_registry_has_all_tools() {
     for tool_name in &expected_tools {
         assert!(
             registry.get(tool_name).is_some(),
-            "Missing tool: {}",
-            tool_name
+            "Missing tool: {tool_name}"
         );
     }
 }

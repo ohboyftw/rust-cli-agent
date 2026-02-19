@@ -19,6 +19,14 @@ fn base_config() -> AppConfig {
         google_model: None,
         deepseek_api_key: None,
         deepseek_model: None,
+        minimax_api_key: None,
+        minimax_model: None,
+        moonshot_api_key: None,
+        moonshot_model: None,
+        glm_api_key: None,
+        glm_model: None,
+        openrouter_api_key: None,
+        openrouter_model: None,
         ollama_base_url: "http://localhost:11434".to_string(),
         ollama_model: "llama3".to_string(),
         brave_search_api_key: None,
@@ -32,6 +40,12 @@ fn base_config() -> AppConfig {
         claude_code_driver_turn_timeout_secs: 15,
         claude_code_driver_max_turns: 5,
         project_instructions: None,
+        circuit_breaker_max_failures: 5,
+        circuit_breaker_timeout_secs: 60,
+        verify_command: None,
+        max_verify_retries: 3,
+        max_retries: 3,
+        initial_backoff_ms: 1000,
     }
 }
 
@@ -78,10 +92,11 @@ async fn test_ollama_client_error_response() {
     assert!(result.is_err());
 
     match result.unwrap_err() {
-        AgentError::LLMError(msg) => {
-            assert!(msg.contains("Ollama API Error"));
+        AgentError::LLMHttpError { status, message } => {
+            assert_eq!(status, 500);
+            assert!(message.contains("Ollama API Error"));
         }
-        _ => panic!("Expected LLMError"),
+        other => panic!("Expected LLMHttpError, got: {other:?}"),
     }
 }
 
@@ -108,7 +123,7 @@ async fn test_ollama_client_invalid_json_response() {
     match error {
         AgentError::RequestError(_) => {}
         AgentError::JsonError(_) => {}
-        _ => panic!("Expected RequestError or JsonError, got: {:?}", error),
+        _ => panic!("Expected RequestError or JsonError, got: {error:?}"),
     }
 }
 
@@ -152,6 +167,42 @@ fn test_create_llm_client_missing_api_key() {
         panic!("Expected ApiKeyMissing error for DeepSeek");
     }
 
+    // Test Minimax without API key
+    let result = create_llm_client(LLMProvider::Minimax, Arc::new(config.clone()));
+    assert!(result.is_err());
+    if let Err(AgentError::ApiKeyMissing(provider)) = result {
+        assert_eq!(provider, "Minimax");
+    } else {
+        panic!("Expected ApiKeyMissing error for Minimax");
+    }
+
+    // Test Moonshot without API key
+    let result = create_llm_client(LLMProvider::Moonshot, Arc::new(config.clone()));
+    assert!(result.is_err());
+    if let Err(AgentError::ApiKeyMissing(provider)) = result {
+        assert_eq!(provider, "Moonshot");
+    } else {
+        panic!("Expected ApiKeyMissing error for Moonshot");
+    }
+
+    // Test GLM without API key
+    let result = create_llm_client(LLMProvider::Glm, Arc::new(config.clone()));
+    assert!(result.is_err());
+    if let Err(AgentError::ApiKeyMissing(provider)) = result {
+        assert_eq!(provider, "GLM");
+    } else {
+        panic!("Expected ApiKeyMissing error for GLM");
+    }
+
+    // Test OpenRouter without API key
+    let result = create_llm_client(LLMProvider::OpenRouter, Arc::new(config.clone()));
+    assert!(result.is_err());
+    if let Err(AgentError::ApiKeyMissing(provider)) = result {
+        assert_eq!(provider, "OpenRouter");
+    } else {
+        panic!("Expected ApiKeyMissing error for OpenRouter");
+    }
+
     // Test Ollama - should work without API key
     let result = create_llm_client(LLMProvider::Ollama, Arc::new(config));
     assert!(result.is_ok());
@@ -164,6 +215,10 @@ fn test_create_llm_client_with_api_keys() {
     config.anthropic_api_key = Some("test_anthropic_key".to_string());
     config.google_api_key = Some("test_google_key".to_string());
     config.deepseek_api_key = Some("test_deepseek_key".to_string());
+    config.minimax_api_key = Some("test_minimax_key".to_string());
+    config.moonshot_api_key = Some("test_moonshot_key".to_string());
+    config.glm_api_key = Some("test_glm_key".to_string());
+    config.openrouter_api_key = Some("test_openrouter_key".to_string());
 
     let providers = [
         LLMProvider::OpenAI,
@@ -171,11 +226,15 @@ fn test_create_llm_client_with_api_keys() {
         LLMProvider::Gemini,
         LLMProvider::DeepSeek,
         LLMProvider::Ollama,
+        LLMProvider::Minimax,
+        LLMProvider::Moonshot,
+        LLMProvider::Glm,
+        LLMProvider::OpenRouter,
     ];
 
     for provider in providers {
         let result = create_llm_client(provider, Arc::new(config.clone()));
-        assert!(result.is_ok(), "Failed to create client for {:?}", provider);
+        assert!(result.is_ok(), "Failed to create client for {provider:?}");
     }
 }
 
@@ -186,6 +245,10 @@ fn test_llm_provider_display() {
     assert_eq!(LLMProvider::Gemini.to_string(), "Gemini");
     assert_eq!(LLMProvider::DeepSeek.to_string(), "DeepSeek");
     assert_eq!(LLMProvider::Ollama.to_string(), "Ollama");
+    assert_eq!(LLMProvider::Minimax.to_string(), "Minimax");
+    assert_eq!(LLMProvider::Moonshot.to_string(), "Moonshot");
+    assert_eq!(LLMProvider::Glm.to_string(), "GLM");
+    assert_eq!(LLMProvider::OpenRouter.to_string(), "OpenRouter");
 }
 
 #[test]
@@ -196,10 +259,14 @@ fn test_llm_provider_debug() {
         LLMProvider::Gemini,
         LLMProvider::DeepSeek,
         LLMProvider::Ollama,
+        LLMProvider::Minimax,
+        LLMProvider::Moonshot,
+        LLMProvider::Glm,
+        LLMProvider::OpenRouter,
     ];
 
     for provider in providers {
-        let debug_str = format!("{:?}", provider);
+        let debug_str = format!("{provider:?}");
         assert!(!debug_str.is_empty());
     }
 }

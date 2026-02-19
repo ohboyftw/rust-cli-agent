@@ -23,8 +23,7 @@ impl std::str::FromStr for ClaudeCodeMode {
             "interactive" => Ok(Self::Interactive),
             "driver" => Ok(Self::Driver),
             _ => Err(format!(
-                "Unknown mode: '{}'. Use automated, interactive, or driver",
-                s
+                "Unknown mode: '{s}'. Use automated, interactive, or driver"
             )),
         }
     }
@@ -102,8 +101,7 @@ impl ClaudeCodeTool {
         match output_result {
             Err(_) => Err(AgentError::ToolTimeout(self.automated_timeout_secs)),
             Ok(Err(e)) => Err(AgentError::ToolError(format!(
-                "Failed to run Claude Code CLI at '{}': {}",
-                binary, e
+                "Failed to run Claude Code CLI at '{binary}': {e}"
             ))),
             Ok(Ok(output)) => {
                 let stdout = String::from_utf8_lossy(&output.stdout).to_string();
@@ -139,19 +137,18 @@ impl ClaudeCodeTool {
             .stderr(std::process::Stdio::inherit())
             .spawn()
             .map_err(|e| {
-                AgentError::ToolError(format!("Failed to start Claude Code interactively: {}", e))
+                AgentError::ToolError(format!("Failed to start Claude Code interactively: {e}"))
             })?;
 
         let status = child
             .wait()
             .await
-            .map_err(|e| AgentError::ToolError(format!("Error waiting for Claude Code: {}", e)))?;
+            .map_err(|e| AgentError::ToolError(format!("Error waiting for Claude Code: {e}")))?;
 
         let exit_code = status.code().unwrap_or(-1);
 
         Ok(ToolOutput::new(format!(
-            "Interactive Claude Code session ended (exit code: {}). Control returned to agent.",
-            exit_code
+            "Interactive Claude Code session ended (exit code: {exit_code}). Control returned to agent."
         )))
     }
 
@@ -264,8 +261,7 @@ impl ClaudeCodeTool {
         match output_result {
             Err(_) => Err(AgentError::ToolTimeout(timeout.as_secs())),
             Ok(Err(e)) => Err(AgentError::ToolError(format!(
-                "Failed to run Claude Code CLI: {}",
-                e
+                "Failed to run Claude Code CLI: {e}"
             ))),
             Ok(Ok(output)) => {
                 let stdout = String::from_utf8_lossy(&output.stdout).to_string();

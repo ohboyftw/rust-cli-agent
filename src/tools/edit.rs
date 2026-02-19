@@ -47,21 +47,20 @@ impl Tool for SearchReplaceTool {
         // Read the file
         let content = tokio::fs::read_to_string(path)
             .await
-            .map_err(|e| AgentError::ToolError(format!("Failed to read '{}': {}", path, e)))?;
+            .map_err(|e| AgentError::ToolError(format!("Failed to read '{path}': {e}")))?;
 
         // Count occurrences
         let count = content.matches(search).count();
 
         match count {
             0 => Err(AgentError::ToolError(format!(
-                "Search string not found in '{}'. Provide the exact text to match.",
-                path
+                "Search string not found in '{path}'. Provide the exact text to match."
             ))),
             1 => {
                 let new_content = content.replacen(search, replace, 1);
-                tokio::fs::write(path, &new_content).await.map_err(|e| {
-                    AgentError::ToolError(format!("Failed to write '{}': {}", path, e))
-                })?;
+                tokio::fs::write(path, &new_content)
+                    .await
+                    .map_err(|e| AgentError::ToolError(format!("Failed to write '{path}': {e}")))?;
                 Ok(ToolOutput::new(format!(
                     "Successfully replaced in '{}'. Changed {} bytes to {} bytes.",
                     path,
@@ -70,9 +69,8 @@ impl Tool for SearchReplaceTool {
                 )))
             }
             n => Err(AgentError::ToolError(format!(
-                "Search string is not unique in '{}': found {} occurrences. \
-                 Provide more surrounding context to make the match unique.",
-                path, n
+                "Search string is not unique in '{path}': found {n} occurrences. \
+                 Provide more surrounding context to make the match unique."
             ))),
         }
     }

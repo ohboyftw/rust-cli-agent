@@ -1,0 +1,21 @@
+{
+  "id": "chatcmpl-test-001",
+  "object": "chat.completion",
+  "created": 1700000000,
+  "model": "gpt-4o-2024-08-06",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"thought\":\"I see the issue\",\"action\":\"finish\",\"summary\":\"Fixed the bug\"}"
+      },
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 150,
+    "completion_tokens": 30,
+    "total_tokens": 180
+  }
+}

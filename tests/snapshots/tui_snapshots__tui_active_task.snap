@@ -1,0 +1,35 @@
+---
+source: tests/tui_snapshots.rs
+assertion_line: 122
+expression: output
+---
+██████╗  ██████╗ █████╗    CURRENT MISSION                                                                              
+██╔══██╗██╔════╝██╔══██╗                                                                                                
+██████╔╝██║     ███████║   Fix the compile error in src/main.rs                                                         
+██╔══██╗██║     ██╔══██╗                                                                                                
+██║  ██║╚██████╗██║  ██║   >> RUST CLI AGENT // v2.0.0                                                                  
+╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝                                                                                                
+                                                                                                                        
+┌ CIRCUIT BREAKER ─────────┐┌ AGENT MIND ────────────────────────────────────┐┌ EVENT STREAM ──────────────────────────┐
+│                          ││  THOUGHT                                       ││00:00:00 │ SYSTEM                       │
+│  ● CLOSED                ││                                                ││ℹ RCA initialized.                      │
+│  System Healthy          ││ The issue is a missing semicolon on line 42.   ││00:00:00 │ SYSTEM                       │
+│                          ││                                                ││ℹ Goal: Fix the compile error           │
+│  Drift:                  ││  EXECUTING: WRITEFILE                          ││00:00:00 │ THOUGHT                      │
+│  ▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒▒ 0% ││                                                ││⚡  Let me read the file first           │
+│                          ││  fn main() {                                   ││00:00:00 │ TOOL                         │
+└──────────────────────────┘│      println!("hello");                        ││🔧  ReadFile started                     │
+┌ FILES TOUCHED ───────────┐│  }                                             ││00:00:00 │ RESULT                       │
+│ R main.rs                ││                                                ││✓ ReadFile OK (12ms)                    │
+│ M lib.rs                 ││                                                ││00:00:00 │ THOUGHT                      │
+│ + new.rs                 ││                                                ││⚡  Found the missing semicolon          │
+│                          ││                                                ││00:00:00 │ TOOL                         │
+│                          ││                                                ││🔧  WriteFile started                    │
+│                          ││                                                ││                                        │
+│                          │└────────────────────────────────────────────────┘│                                        │
+│                          │┌───────────────────────┐┌───────────────────────┐│                                        │
+│                          ││ VERIFY: PASS attempt 2││ AUTO-FIX: ENABLED     ││                                        │
+└──────────────────────────┘└───────────────────────┘└───────────────────────┘└────────────────────────────────────────┘
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ PRV mock-model       $ 0.0234       CTX ███▒▒▒▒▒▒▒▒▒ 12k/50IT 3/10                                                     
+ ➜

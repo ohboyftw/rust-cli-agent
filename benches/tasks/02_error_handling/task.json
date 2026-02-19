@@ -1,0 +1,8 @@
+{
+  "id": "02",
+  "name": "Result-based error handling",
+  "difficulty": "Simple",
+  "description": "Refactor `parse_age` to return `Result<u32, ParseAgeError>` instead of panicking. Define a `ParseAgeError` enum with variants `Empty`, `InvalidNumber`, and `OutOfRange`.",
+  "scaffold_file": "scaffold.rs",
+  "test_file": "expected_test.rs"
+}

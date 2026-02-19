@@ -39,16 +39,13 @@ impl Tool for WriteFileTool {
         // Create parent directories
         if let Some(parent) = std::path::Path::new(path).parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                AgentError::ToolError(format!(
-                    "Failed to create directories for '{}': {}",
-                    path, e
-                ))
+                AgentError::ToolError(format!("Failed to create directories for '{path}': {e}"))
             })?;
         }
 
         tokio::fs::write(path, content)
             .await
-            .map_err(|e| AgentError::ToolError(format!("Failed to write '{}': {}", path, e)))?;
+            .map_err(|e| AgentError::ToolError(format!("Failed to write '{path}': {e}")))?;
 
         Ok(ToolOutput::new(format!(
             "Successfully wrote {} bytes to '{}'",

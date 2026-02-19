@@ -38,8 +38,7 @@ impl Tool for GlobTool {
 
         if paths.is_empty() {
             Ok(ToolOutput::new(format!(
-                "No files found matching '{}'",
-                pattern
+                "No files found matching '{pattern}'"
             )))
         } else {
             let count = paths.len();

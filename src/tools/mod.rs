@@ -5,16 +5,20 @@ use std::path::PathBuf;
 
 pub mod claude_code;
 pub mod command;
+pub mod diff;
 pub mod edit;
+pub mod git;
 pub mod glob_tool;
 pub mod grep;
 pub mod list_files;
 pub mod read;
+pub mod web_search;
 pub mod write;
 
 #[derive(Debug, Clone)]
 pub struct ToolOutput {
     pub content: String,
+    #[allow(dead_code)] // Informational field
     pub truncated: bool,
     pub metadata: Option<serde_json::Value>,
 }
@@ -70,6 +74,7 @@ impl ToolRegistry {
             .map(|t| t.as_ref())
     }
 
+    #[allow(dead_code)]
     pub fn list_tools(&self) -> Vec<(&str, &str)> {
         self.tools
             .iter()
@@ -84,7 +89,7 @@ impl ToolRegistry {
     ) -> Result<ToolOutput, AgentError> {
         let tool = self
             .get(name)
-            .ok_or_else(|| AgentError::ToolError(format!("Unknown tool: '{}'", name)))?;
+            .ok_or_else(|| AgentError::ToolError(format!("Unknown tool: '{name}'")))?;
         tool.execute(params).await
     }
 
@@ -139,6 +144,11 @@ pub fn create_default_registry(config: &AppConfig) -> ToolRegistry {
         config.claude_code_driver_max_turns,
     )));
     registry.register(Box::new(list_files::ListFilesTool));
+    registry.register(Box::new(diff::ApplyDiffTool));
+    registry.register(Box::new(git::GitTool));
+    if let Some(ref key) = config.brave_search_api_key {
+        registry.register(Box::new(web_search::WebSearchTool::new(key.clone())));
+    }
     registry
 }
 

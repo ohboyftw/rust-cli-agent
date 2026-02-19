@@ -2,7 +2,10 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
-use super::{AIResponse, LLMClient, ModelInfo, ToolCall, ToolDefinition, ToolUseResponse};
+use super::{
+    AIResponse, LLMClient, Message as LLMMessage, MessageRole, ModelInfo, ToolCall, ToolDefinition,
+    ToolUseResponse,
+};
 use crate::error::AgentError;
 
 pub struct GeminiClient {
@@ -104,17 +107,18 @@ impl GeminiClient {
     async fn send_raw_request(&self, payload: GeminiRequest) -> Result<GeminiResponse, AgentError> {
         let response = self
             .http_client
-            .post(&self.api_url())
+            .post(self.api_url())
             .json(&payload)
             .send()
             .await?;
 
+        let status = response.status().as_u16();
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!(
-                "Gemini API Error: {}",
-                error_body
-            )));
+            return Err(AgentError::LLMHttpError {
+                status,
+                message: format!("Gemini API Error: {error_body}"),
+            });
         }
 
         let response_data: GeminiResponse = response.json().await?;
@@ -122,8 +126,7 @@ impl GeminiClient {
         if let Some(feedback) = &response_data.prompt_feedback {
             if let Some(reason) = &feedback.block_reason {
                 return Err(AgentError::LLMError(format!(
-                    "Gemini API blocked prompt: {}",
-                    reason
+                    "Gemini API blocked prompt: {reason}"
                 )));
             }
         }
@@ -140,17 +143,53 @@ impl GeminiClient {
         let cost = self.calculate_cost(input_tokens, output_tokens);
         (input_tokens, output_tokens, cost)
     }
+
+    /// Convert multi-turn LLM messages into Gemini's contents format.
+    /// Extracts system_instruction separately, maps user/assistant roles.
+    fn convert_messages(messages: &[LLMMessage]) -> (Option<String>, Vec<Content>) {
+        let mut system = None;
+        let mut contents = Vec::new();
+
+        for msg in messages {
+            match msg.role {
+                MessageRole::System => {
+                    system = Some(msg.content.clone());
+                }
+                MessageRole::User | MessageRole::ToolResult => {
+                    contents.push(Content {
+                        parts: vec![RequestPart {
+                            text: msg.content.clone(),
+                        }],
+                    });
+                }
+                MessageRole::Assistant => {
+                    contents.push(Content {
+                        parts: vec![RequestPart {
+                            text: msg.content.clone(),
+                        }],
+                    });
+                }
+            }
+        }
+
+        (system, contents)
+    }
 }
 
 #[async_trait]
 impl LLMClient for GeminiClient {
     async fn generate(&self, prompt: &str) -> Result<AIResponse, AgentError> {
+        let messages = vec![LLMMessage::user(prompt)];
+        self.generate_from_messages(&messages).await
+    }
+
+    async fn generate_from_messages(
+        &self,
+        messages: &[LLMMessage],
+    ) -> Result<AIResponse, AgentError> {
+        let (_system, contents) = Self::convert_messages(messages);
         let payload = GeminiRequest {
-            contents: vec![Content {
-                parts: vec![RequestPart {
-                    text: prompt.to_string(),
-                }],
-            }],
+            contents,
             tools: None,
         };
 
@@ -190,6 +229,15 @@ impl LLMClient for GeminiClient {
         prompt: &str,
         tools: &[ToolDefinition],
     ) -> Result<ToolUseResponse, AgentError> {
+        let messages = vec![LLMMessage::user(prompt)];
+        self.generate_with_tools_messages(&messages, tools).await
+    }
+
+    async fn generate_with_tools_messages(
+        &self,
+        messages: &[LLMMessage],
+        tools: &[ToolDefinition],
+    ) -> Result<ToolUseResponse, AgentError> {
         let gemini_tools = vec![GeminiToolSet {
             function_declarations: tools
                 .iter()
@@ -201,12 +249,9 @@ impl LLMClient for GeminiClient {
                 .collect(),
         }];
 
+        let (_system, contents) = Self::convert_messages(messages);
         let payload = GeminiRequest {
-            contents: vec![Content {
-                parts: vec![RequestPart {
-                    text: prompt.to_string(),
-                }],
-            }],
+            contents,
             tools: Some(gemini_tools),
         };
 
@@ -214,12 +259,12 @@ impl LLMClient for GeminiClient {
         let (input_tokens, output_tokens, cost) = self.extract_usage(&response_data);
 
         let mut text_content = None;
-        let mut tool_call = None;
+        let mut tool_calls = Vec::new();
 
         if let Some(candidate) = response_data.candidates.into_iter().next() {
             for part in candidate.content.parts {
                 if let Some(fc) = part.function_call {
-                    tool_call = Some(ToolCall {
+                    tool_calls.push(ToolCall {
                         id: None,
                         name: fc.name,
                         arguments: fc.args,
@@ -230,9 +275,11 @@ impl LLMClient for GeminiClient {
             }
         }
 
+        let tool_call = tool_calls.first().cloned();
         Ok(ToolUseResponse {
             thinking: None,
             tool_call,
+            tool_calls,
             text_content,
             input_tokens,
             output_tokens,

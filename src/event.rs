@@ -20,11 +20,15 @@ pub enum EventKind {
     ToolCall {
         tool_name: String,
         parameters: serde_json::Value,
+        #[serde(default)]
+        tool_use_id: Option<String>,
     },
     ToolResult {
         tool_name: String,
         success: bool,
         output: String,
+        #[serde(default)]
+        tool_use_id: Option<String>,
     },
     LLMRequest {
         provider: String,
@@ -64,6 +68,12 @@ pub enum EventKind {
         output: String,
         duration_secs: u64,
     },
+    VerificationAttempt {
+        command: String,
+        success: bool,
+        output: String,
+        attempt: usize,
+    },
 }
 
 impl Event {
@@ -81,13 +91,28 @@ impl Event {
         })
     }
 
+    #[allow(dead_code)] // Used in tests
     pub fn tool_call(tool_name: impl Into<String>, parameters: serde_json::Value) -> Self {
         Self::new(EventKind::ToolCall {
             tool_name: tool_name.into(),
             parameters,
+            tool_use_id: None,
         })
     }
 
+    pub fn tool_call_with_id(
+        tool_name: impl Into<String>,
+        parameters: serde_json::Value,
+        tool_use_id: String,
+    ) -> Self {
+        Self::new(EventKind::ToolCall {
+            tool_name: tool_name.into(),
+            parameters,
+            tool_use_id: Some(tool_use_id),
+        })
+    }
+
+    #[allow(dead_code)] // Used in tests
     pub fn tool_result(
         tool_name: impl Into<String>,
         success: bool,
@@ -97,6 +122,21 @@ impl Event {
             tool_name: tool_name.into(),
             success,
             output: output.into(),
+            tool_use_id: None,
+        })
+    }
+
+    pub fn tool_result_with_id(
+        tool_name: impl Into<String>,
+        success: bool,
+        output: impl Into<String>,
+        tool_use_id: String,
+    ) -> Self {
+        Self::new(EventKind::ToolResult {
+            tool_name: tool_name.into(),
+            success,
+            output: output.into(),
+            tool_use_id: Some(tool_use_id),
         })
     }
 
@@ -132,6 +172,7 @@ impl EventStream {
         self.events.len()
     }
 
+    #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
         self.events.is_empty()
     }
@@ -140,10 +181,12 @@ impl EventStream {
         self.events.iter()
     }
 
+    #[allow(dead_code)]
     pub fn last(&self) -> Option<&Event> {
         self.events.last()
     }
 
+    #[allow(dead_code)]
     pub fn filter_tool_results(&self) -> Vec<&Event> {
         self.events
             .iter()
@@ -151,6 +194,7 @@ impl EventStream {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub fn filter_thoughts(&self) -> Vec<&Event> {
         self.events
             .iter()
@@ -158,6 +202,7 @@ impl EventStream {
             .collect()
     }
 
+    #[allow(dead_code)]
     pub fn filter_errors(&self) -> Vec<&Event> {
         self.events
             .iter()
@@ -167,42 +212,45 @@ impl EventStream {
 
     /// Render the event stream as context for the LLM, most recent first,
     /// stopping when `max_chars` is exceeded.
+    #[allow(dead_code)]
     pub fn render_context(&self, max_chars: usize) -> String {
         let mut context = String::new();
         let mut total_chars = 0;
 
         for event in self.events.iter().rev() {
             let entry = match &event.kind {
-                EventKind::UserGoal { goal } => format!("[GOAL] {}\n", goal),
-                EventKind::Thought { content } => format!("[THOUGHT] {}\n", content),
+                EventKind::UserGoal { goal } => format!("[GOAL] {goal}\n"),
+                EventKind::Thought { content } => format!("[THOUGHT] {content}\n"),
                 EventKind::ToolCall {
                     tool_name,
                     parameters,
+                    ..
                 } => {
-                    format!("[ACTION] {} {}\n", tool_name, parameters)
+                    format!("[ACTION] {tool_name} {parameters}\n")
                 }
                 EventKind::ToolResult {
                     tool_name,
                     success,
                     output,
+                    ..
                 } => {
                     let status = if *success { "OK" } else { "FAIL" };
                     let truncated = truncate_safe(output, 500);
-                    format!("[RESULT:{}] {} -> {}\n", status, tool_name, truncated)
+                    format!("[RESULT:{status}] {tool_name} -> {truncated}\n")
                 }
-                EventKind::Error { message } => format!("[ERROR] {}\n", message),
-                EventKind::GoalComplete { summary } => format!("[COMPLETE] {}\n", summary),
+                EventKind::Error { message } => format!("[ERROR] {message}\n"),
+                EventKind::GoalComplete { summary } => format!("[COMPLETE] {summary}\n"),
                 EventKind::LLMRequest {
                     provider,
                     token_count,
                 } => {
-                    format!("[LLM_REQ] {} ({} tokens)\n", provider, token_count)
+                    format!("[LLM_REQ] {provider} ({token_count} tokens)\n")
                 }
                 EventKind::LLMResponse {
                     provider, content, ..
                 } => {
                     let truncated = truncate_safe(content, 300);
-                    format!("[LLM_RESP] {} -> {}\n", provider, truncated)
+                    format!("[LLM_RESP] {provider} -> {truncated}\n")
                 }
                 EventKind::ClaudeCodeDelegation { prompt, mode } => {
                     let mode_tag = if mode.is_empty() {
@@ -211,8 +259,7 @@ impl EventStream {
                         mode.as_str()
                     };
                     format!(
-                        "[DELEGATE:CLAUDE_CODE:{}] {}\n",
-                        mode_tag,
+                        "[DELEGATE:CLAUDE_CODE:{mode_tag}] {}\n",
                         truncate_safe(prompt, 300)
                     )
                 }
@@ -229,12 +276,9 @@ impl EventStream {
                     } else {
                         mode.as_str()
                     };
-                    let turn_info = turns.map(|t| format!(" ({} turns)", t)).unwrap_or_default();
+                    let turn_info = turns.map(|t| format!(" ({t} turns)")).unwrap_or_default();
                     format!(
-                        "[CLAUDE_CODE:{}:{}{}] {}\n",
-                        mode_tag,
-                        status,
-                        turn_info,
+                        "[CLAUDE_CODE:{mode_tag}:{status}{turn_info}] {}\n",
                         truncate_safe(output, 500)
                     )
                 }
@@ -244,9 +288,20 @@ impl EventStream {
                     ..
                 } => {
                     format!(
-                        "[CLAUDE_CODE_TURN:{}] {}\n",
-                        turn_number,
+                        "[CLAUDE_CODE_TURN:{turn_number}] {}\n",
                         truncate_safe(output, 200)
+                    )
+                }
+                EventKind::VerificationAttempt {
+                    command,
+                    success,
+                    output,
+                    attempt,
+                } => {
+                    let status = if *success { "PASS" } else { "FAIL" };
+                    format!(
+                        "[VERIFY:{status}:attempt{attempt}] {command} -> {}\n",
+                        truncate_safe(output, 500)
                     )
                 }
             };
@@ -255,7 +310,7 @@ impl EventStream {
                 break;
             }
             total_chars += entry.len();
-            context = format!("{}{}", entry, context);
+            context = format!("{entry}{context}");
         }
 
         context
@@ -295,6 +350,7 @@ mod tests {
             EventKind::ToolCall {
                 tool_name,
                 parameters,
+                ..
             } => {
                 assert_eq!(tool_name, "ReadFile");
                 assert_eq!(parameters["path"], "main.rs");
@@ -311,6 +367,7 @@ mod tests {
                 tool_name,
                 success,
                 output,
+                ..
             } => {
                 assert_eq!(tool_name, "ReadFile");
                 assert!(success);
@@ -407,7 +464,7 @@ mod tests {
     fn test_event_stream_render_context_truncation() {
         let mut stream = EventStream::new();
         for i in 0..100 {
-            stream.push(Event::thought(format!("thinking step {}", i)));
+            stream.push(Event::thought(format!("thinking step {i}")));
         }
         let context = stream.render_context(200);
         assert!(context.len() <= 250);

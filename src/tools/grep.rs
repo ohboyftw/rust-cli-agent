@@ -95,8 +95,7 @@ impl Tool for GrepTool {
 
         if results.is_empty() {
             return Ok(ToolOutput::new(format!(
-                "No matches found for pattern '{}'",
-                pattern_str
+                "No matches found for pattern '{pattern_str}'"
             )));
         }
 
@@ -104,8 +103,7 @@ impl Tool for GrepTool {
         let mut output = results.join("\n");
         if truncated {
             output.push_str(&format!(
-                "\n\n[TRUNCATED: Showing {} of {} matches]",
-                MAX_OUTPUT_LINES, total_matches
+                "\n\n[TRUNCATED: Showing {MAX_OUTPUT_LINES} of {total_matches} matches]"
             ));
         }
 

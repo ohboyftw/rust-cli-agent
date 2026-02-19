@@ -34,7 +34,7 @@ impl Tool for ReadFileTool {
 
         let metadata = tokio::fs::metadata(path)
             .await
-            .map_err(|e| AgentError::ToolError(format!("Cannot read '{}': {}", path, e)))?;
+            .map_err(|e| AgentError::ToolError(format!("Cannot read '{path}': {e}")))?;
 
         let file_size = metadata.len() as usize;
 
@@ -44,14 +44,13 @@ impl Tool for ReadFileTool {
             let truncated_bytes = &bytes[..MAX_FILE_SIZE.min(bytes.len())];
             let content = String::from_utf8_lossy(truncated_bytes).to_string();
             return Ok(ToolOutput::truncated(format!(
-                "{}\n\n[TRUNCATED: File is {} bytes, showing first {} bytes]",
-                content, file_size, MAX_FILE_SIZE
+                "{content}\n\n[TRUNCATED: File is {file_size} bytes, showing first {MAX_FILE_SIZE} bytes]"
             )));
         }
 
         let content = tokio::fs::read_to_string(path)
             .await
-            .map_err(|e| AgentError::ToolError(format!("Failed to read '{}': {}", path, e)))?;
+            .map_err(|e| AgentError::ToolError(format!("Failed to read '{path}': {e}")))?;
 
         Ok(ToolOutput::new(content))
     }
@@ -91,7 +90,7 @@ mod tests {
     async fn test_read_file_size_limit() {
         let mut file = NamedTempFile::new().unwrap();
         let large_content = "x".repeat(MAX_FILE_SIZE + 1000);
-        write!(file, "{}", large_content).unwrap();
+        write!(file, "{large_content}").unwrap();
 
         let tool = ReadFileTool;
         let result = tool

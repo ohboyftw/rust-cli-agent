@@ -1,0 +1,8 @@
+{
+  "id": "04",
+  "name": "Implement Display and FromStr for enum",
+  "difficulty": "Medium",
+  "description": "Implement `fmt::Display` and `str::FromStr` for the `Color` enum with variants Red, Green, Blue, and Custom(u8, u8, u8). Display should output lowercase names or `#rrggbb` hex for Custom. FromStr should parse both forms.",
+  "scaffold_file": "scaffold.rs",
+  "test_file": "expected_test.rs"
+}

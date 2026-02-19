@@ -1,3 +1,15 @@
 .env
+.env.test
 /target/
 sessions/
+
+# Tool/editor configs
+.claude/
+.serena/
+.mcp.json
+
+# Test artifacts
+smoke_results.json
+hello.py
+list_files.js
+nonexistent.txt

@@ -1,3 +1,6 @@
+use std::sync::Arc;
+use tokio::sync::RwLock;
+
 use crate::error::AgentError;
 use serde::{Deserialize, Serialize};
 
@@ -47,6 +50,14 @@ pub struct AppConfig {
     pub google_model: Option<String>,
     pub deepseek_api_key: Option<String>,
     pub deepseek_model: Option<String>,
+    pub minimax_api_key: Option<String>,
+    pub minimax_model: Option<String>,
+    pub moonshot_api_key: Option<String>,
+    pub moonshot_model: Option<String>,
+    pub glm_api_key: Option<String>,
+    pub glm_model: Option<String>,
+    pub openrouter_api_key: Option<String>,
+    pub openrouter_model: Option<String>,
     pub ollama_base_url: String,
     pub ollama_model: String,
 
@@ -70,6 +81,18 @@ pub struct AppConfig {
 
     // Project instructions
     pub project_instructions: Option<String>,
+
+    // Circuit breaker
+    pub circuit_breaker_max_failures: u32,
+    pub circuit_breaker_timeout_secs: u64,
+
+    // Verification loop
+    pub verify_command: Option<String>,
+    pub max_verify_retries: usize,
+
+    // Retry
+    pub max_retries: u32,
+    pub initial_backoff_ms: u64,
 }
 
 impl AppConfig {
@@ -94,6 +117,14 @@ impl AppConfig {
             google_model: std::env::var("GOOGLE_MODEL").ok(),
             deepseek_api_key: std::env::var("DEEPSEEK_API_KEY").ok(),
             deepseek_model: std::env::var("DEEPSEEK_MODEL").ok(),
+            minimax_api_key: std::env::var("MINIMAX_API_KEY").ok(),
+            minimax_model: std::env::var("MINIMAX_MODEL").ok(),
+            moonshot_api_key: std::env::var("MOONSHOT_API_KEY").ok(),
+            moonshot_model: std::env::var("MOONSHOT_MODEL").ok(),
+            glm_api_key: std::env::var("GLM_API_KEY").ok(),
+            glm_model: std::env::var("GLM_MODEL").ok(),
+            openrouter_api_key: std::env::var("OPENROUTER_API_KEY").ok(),
+            openrouter_model: std::env::var("OPENROUTER_MODEL").ok(),
             ollama_base_url: std::env::var("OLLAMA_BASE_URL")
                 .unwrap_or_else(|_| "http://localhost:11434".to_string()),
             ollama_model: std::env::var("OLLAMA_MODEL").unwrap_or_else(|_| "llama3".to_string()),
@@ -126,6 +157,27 @@ impl AppConfig {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(10),
             project_instructions,
+            circuit_breaker_max_failures: std::env::var("CIRCUIT_BREAKER_MAX_FAILURES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(5),
+            circuit_breaker_timeout_secs: std::env::var("CIRCUIT_BREAKER_TIMEOUT_SECS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(60),
+            verify_command: std::env::var("VERIFY_COMMAND").ok(),
+            max_verify_retries: std::env::var("MAX_VERIFY_RETRIES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3),
+            max_retries: std::env::var("MAX_RETRIES")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(3),
+            initial_backoff_ms: std::env::var("INITIAL_BACKOFF_MS")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1000),
         })
     }
 
@@ -134,7 +186,7 @@ impl AppConfig {
         std::fs::read_to_string(agents_path).ok()
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "bench"))]
     pub fn test_config() -> Self {
         Self {
             openai_api_key: Some("test-key".to_string()),
@@ -145,6 +197,14 @@ impl AppConfig {
             google_model: None,
             deepseek_api_key: None,
             deepseek_model: None,
+            minimax_api_key: None,
+            minimax_model: None,
+            moonshot_api_key: None,
+            moonshot_model: None,
+            glm_api_key: None,
+            glm_model: None,
+            openrouter_api_key: None,
+            openrouter_model: None,
             ollama_base_url: "http://localhost:11434".to_string(),
             ollama_model: "llama3".to_string(),
             brave_search_api_key: None,
@@ -158,6 +218,44 @@ impl AppConfig {
             claude_code_driver_turn_timeout_secs: 15,
             claude_code_driver_max_turns: 5,
             project_instructions: None,
+            circuit_breaker_max_failures: 5,
+            circuit_breaker_timeout_secs: 60,
+            verify_command: None,
+            max_verify_retries: 3,
+            max_retries: 3,
+            initial_backoff_ms: 1000,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(dead_code)] // Fields read via hot-reload watcher
+pub struct HotConfig {
+    pub approval_mode: ApprovalMode,
+    pub max_iterations: usize,
+    pub tool_timeout_secs: u64,
+    pub verify_command: Option<String>,
+    pub max_verify_retries: usize,
+    pub circuit_breaker_max_failures: u32,
+    pub circuit_breaker_timeout_secs: u64,
+    pub max_retries: u32,
+    pub initial_backoff_ms: u64,
+}
+
+pub type SharedHotConfig = Arc<RwLock<HotConfig>>;
+
+impl From<&AppConfig> for HotConfig {
+    fn from(config: &AppConfig) -> Self {
+        Self {
+            approval_mode: config.approval_mode,
+            max_iterations: config.max_iterations,
+            tool_timeout_secs: config.tool_timeout_secs,
+            verify_command: config.verify_command.clone(),
+            max_verify_retries: config.max_verify_retries,
+            circuit_breaker_max_failures: config.circuit_breaker_max_failures,
+            circuit_breaker_timeout_secs: config.circuit_breaker_timeout_secs,
+            max_retries: config.max_retries,
+            initial_backoff_ms: config.initial_backoff_ms,
         }
     }
 }
@@ -251,7 +349,7 @@ mod tests {
     #[test]
     fn test_config_debug() {
         let config = AppConfig::test_config();
-        let debug = format!("{:?}", config);
+        let debug = format!("{config:?}");
         assert!(debug.contains("AppConfig"));
         assert!(debug.contains("approval_mode"));
     }
@@ -287,6 +385,44 @@ mod tests {
         assert_eq!(config.claude_code_automated_timeout_secs, 600);
         assert_eq!(config.claude_code_driver_turn_timeout_secs, 180);
         assert_eq!(config.claude_code_driver_max_turns, 10);
+    }
+
+    #[test]
+    fn test_hot_config_from_app_config() {
+        let config = AppConfig::test_config();
+        let hot: HotConfig = HotConfig::from(&config);
+        assert_eq!(hot.approval_mode, config.approval_mode);
+        assert_eq!(hot.max_iterations, config.max_iterations);
+        assert_eq!(hot.tool_timeout_secs, config.tool_timeout_secs);
+        assert_eq!(hot.verify_command, config.verify_command);
+        assert_eq!(hot.max_verify_retries, config.max_verify_retries);
+        assert_eq!(
+            hot.circuit_breaker_max_failures,
+            config.circuit_breaker_max_failures
+        );
+        assert_eq!(
+            hot.circuit_breaker_timeout_secs,
+            config.circuit_breaker_timeout_secs
+        );
+        assert_eq!(hot.max_retries, config.max_retries);
+        assert_eq!(hot.initial_backoff_ms, config.initial_backoff_ms);
+    }
+
+    #[test]
+    fn test_hot_config_clone() {
+        let config = AppConfig::test_config();
+        let hot: HotConfig = HotConfig::from(&config);
+        let cloned = hot.clone();
+        assert_eq!(cloned.max_iterations, hot.max_iterations);
+        assert_eq!(cloned.max_retries, hot.max_retries);
+        assert_eq!(cloned.initial_backoff_ms, hot.initial_backoff_ms);
+    }
+
+    #[test]
+    fn test_config_has_retry_fields() {
+        let config = AppConfig::test_config();
+        assert_eq!(config.max_retries, 3);
+        assert_eq!(config.initial_backoff_ms, 1000);
     }
 
     #[test]

@@ -107,12 +107,13 @@ impl DeepSeekClient {
             .send()
             .await?;
 
+        let status = response.status().as_u16();
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!(
-                "DeepSeek API Error: {}",
-                error_body
-            )));
+            return Err(AgentError::LLMHttpError {
+                status,
+                message: format!("DeepSeek API Error: {error_body}"),
+            });
         }
 
         let response_data: DeepSeekResponse = response.json().await?;

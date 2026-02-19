@@ -1,0 +1,8 @@
+{
+  "id": "06",
+  "name": "Refactor sync code to async",
+  "difficulty": "Hard",
+  "description": "Refactor `fetch_all` to be async using tokio. Convert blocking sleeps to `tokio::time::sleep`, make the function async, and run the three fetch operations concurrently with `tokio::join!` instead of sequentially.",
+  "scaffold_file": "scaffold.rs",
+  "test_file": "expected_test.rs"
+}

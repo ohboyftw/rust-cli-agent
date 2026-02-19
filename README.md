@@ -1,148 +1,232 @@
-# 🤖 Rust CLI Coding Agent 🤖
+# rust-cli-agent
 
-**Author:** Aravind V
-**Version:** 1.0.0
+A production-grade multi-provider coding assistant with a unique **resilience trifecta**: circuit breaker, drift detection, and verification loop -- powered by event-sourced state management.
 
-A sophisticated command-line coding assistant built with Rust. This agent leverages the power of multiple Large Language Models (LLMs) to understand goals, create plans, and execute them by writing code and using a variety of tools.
+[![CI](https://github.com/OWNER/rust-cli-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/OWNER/rust-cli-agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
----
+## What Makes This Different
 
-## ✨ Features
+| Feature | rust-cli-agent | aichat | Aider | AutoAgents |
+|---------|:-------------:|:------:|:-----:|:----------:|
+| Circuit breaker | **yes** | no | no | no |
+| Drift detection | **yes** | no | no | no |
+| Verification loop | **yes** | no | no | no |
+| Event sourcing | **yes** | no | no | no |
+| Safety guard (3-tier) | **yes** | no | partial | no |
+| Context compaction | **yes** | no | partial | no |
+| Multi-provider | **yes** | yes | yes | no |
+| Written in Rust | **yes** | yes | no | yes |
 
-* **Multi-Provider LLM Support:** Seamlessly switch between different AI models using a simple command-line flag.
-    * `--provider openai`
-    * `--provider gemini`
-    * `--provider claude`
-    * `--provider deepseek`
-    * `--provider ollama` (For running local models)
-* **Intelligent Orchestration:** A reasoning agent creates a step-by-step plan for your goal and executes it intelligently.
-* **Extensible Tool System:** The agent can interact with its environment to:
-    * Read and write files (`ReadFile`, `WriteFile`).
-    * Execute arbitrary shell commands (`RunCommand`).
-    * Perform real-time web searches for up-to-date information (`Search`).
-    * List directory contents to understand project structure (`ListFiles`).
-* **Context-Aware Operation:** Maintains a history of actions and results to make informed decisions and self-correct.
-* **Asynchronous & Performant:** Built on `tokio` for efficient, non-blocking operations.
-* **Secure Configuration:** Manages API keys and other secrets via a `.env` file, keeping them out of the source code.
-
----
-
-## 🚀 Getting Started
-
-### Prerequisites
-
-* **Rust:** Install the Rust toolchain from [rustup.rs](https://rustup.rs/).
-* **API Keys:** You'll need API keys for the LLM services you intend to use.
-
-### Installation & Setup
-
-1.  **Clone the Repository:**
-    ```bash
-    git clone <repository-url>
-    cd rust-cli-coding-agent
-    ```
-
-2.  **Configure Environment Variables:**
-    * Copy the example `.env` file:
-        ```bash
-        cp .env.example .env
-        ```
-    * Open the `.env` file and add your API keys. Only the keys for the providers you use are required.
-        ```dotenv
-        # For OpenAI
-        OPENAI_API_KEY="your-openai-api-key"
-
-        # For Google Gemini
-        GOOGLE_API_KEY="your-google-api-key"
-
-        # For Anthropic Claude
-        ANTHROPIC_API_KEY="your-anthropic-api-key"
-
-        # For DeepSeek
-        DEEPSEEK_API_KEY="your-deepseek-api-key"
-
-        # For the Search Tool (using Brave Search API)
-        BRAVE_SEARCH_API_KEY="your-brave-search-api-key"
-
-        # For Ollama (if using a custom base URL)
-        OLLAMA_BASE_URL="http://localhost:11434"
-        ```
-
-3.  **Build the Project:**
-    ```bash
-    cargo build --release
-    ```
-    The executable will be located at `target/release/cli_coding_agent`.
-
----
-
-## USAGE
-
-After building, the agent runs in an interactive mode, prompting you for goals.
-
-### Running the Agent
-
-Navigate to the project root and run:
+## Quickstart
 
 ```bash
-cargo run --
+# Install from source
+cargo install --path .
+
+# Set your API key
+export ANTHROPIC_API_KEY=sk-...
+
+# Run
+rca --provider claude
 ```
 
-Or, if you've added the executable to your PATH (see below):
+## Features
+
+### Resilience Trifecta
+
+- **Circuit Breaker** -- Prevents cascading failures. After N consecutive LLM failures, the circuit opens and stops wasting API calls. Auto-recovers after a timeout.
+- **Drift Detection** -- Monitors whether the agent stays on-task by comparing modified files against goal keywords. Warns when the agent drifts.
+- **Verification Loop** -- Runs a user-specified command (e.g., `cargo test`) after the agent claims completion. If verification fails, the agent retries automatically.
+
+### Event-Sourced State
+
+Every action is recorded as an immutable `Event`. This enables:
+- Session persistence and resume (`--resume`)
+- Smart context compaction (4 zones: green/yellow/orange/red)
+- Full audit trail of agent decisions
+
+### Multi-Provider LLM Support
+
+| Provider | Native Tool Use | Streaming |
+|----------|:--------------:|:---------:|
+| Claude (Anthropic) | yes | yes |
+| GPT-4 (OpenAI) | yes | yes |
+| Gemini (Google) | yes | no |
+| DeepSeek | no | no |
+| Ollama (local) | no | no |
+
+### Safety Model (3-tier)
+
+1. **Path sandboxing** -- All file operations are restricted to the workspace root. Path traversal attacks are blocked.
+2. **Approval modes** -- `manual` (approve everything), `auto-edit` (reads auto-approved, writes need approval), `full-auto` (everything auto-approved).
+3. **Tool-level controls** -- Claude Code interactive mode always requires user approval, even in full-auto.
+
+## Architecture
+
+```
+                    +------------------+
+                    |    CLI / TUI     |
+                    +--------+---------+
+                             |
+                    +--------+---------+
+                    |   ReactAgent     |
+                    |  (ReAct loop)    |
+                    +--------+---------+
+                             |
+              +--------------+--------------+
+              |              |              |
+     +--------+------+ +----+----+ +-------+-------+
+     | LLM Providers | | Tools   | | Safety Guard  |
+     | (5 providers) | | (8 tools)| | (path/mode)  |
+     +-------+-------+ +----+----+ +-------+-------+
+              |              |              |
+     +--------+--------------+--------------+--------+
+     |                EventStream                     |
+     |  (immutable event log, serializable)           |
+     +--------+--------------+--------------+--------+
+              |              |              |
+     +--------+--+  +--------+--+  +--------+------+
+     | Circuit   |  | Context   |  | Drift         |
+     | Breaker   |  | Manager   |  | Detection     |
+     | (Mutex)   |  | (4 zones) |  | (keywords)    |
+     +-----------+  +-----------+  +---------------+
+```
+
+### Tools
+
+| Tool | Description |
+|------|-------------|
+| `ReadFile` | Read file contents |
+| `WriteFile` | Create or overwrite a file |
+| `SearchReplace` | Find-and-replace within a file |
+| `ListFiles` | List directory contents |
+| `Glob` | Pattern-based file search |
+| `Grep` | Regex search across files |
+| `RunCommand` | Execute shell commands |
+| `ClaudeCode` | Delegate to Claude Code (3 modes) |
+
+## Configuration
+
+### CLI Flags
 
 ```bash
-cli_coding_agent
+rca --provider claude \
+    --approval-mode auto-edit \
+    --max-iterations 30 \
+    --stream \
+    --verify-command "cargo test" \
+    --max-verify-retries 5 \
+    --no-drift-check \
+    --tui
 ```
 
-Once running, you will be prompted to enter your goal:
+### Config File
 
+Create `~/.config/rust-cli-agent/config.toml`:
+
+```toml
+[agent]
+max_iterations = 25
+approval_mode = "manual"
+
+[providers]
+default = "claude"
+anthropic_model = "claude-opus-4-5"
+
+[circuit_breaker]
+max_failures = 5
+timeout_secs = 60
+
+[verify]
+command = "cargo test"
+max_retries = 3
 ```
-Enter your goal (or 'quit' to exit): Create a Rust function that calculates the factorial of a number and write it to a file named `factorial.rs`.
-```
 
-### Using Different LLM Providers
+Priority: **TOML defaults < environment variables < CLI flags**
 
-You can specify the LLM provider when starting the agent:
+### Environment Variables
 
 ```bash
-cargo run -- --provider gemini
+# Provider API keys
+ANTHROPIC_API_KEY=sk-...
+OPENAI_API_KEY=sk-...
+GOOGLE_API_KEY=...
+DEEPSEEK_API_KEY=...
+
+# Agent behavior
+APPROVAL_MODE=manual
+MAX_ITERATIONS=25
+WORKSPACE_ROOT=.
+VERIFY_COMMAND="cargo test"
+
+# Circuit breaker
+CIRCUIT_BREAKER_MAX_FAILURES=5
+CIRCUIT_BREAKER_TIMEOUT_SECS=60
 ```
 
-Or, if using the direct executable:
+## Shell Completions
 
 ```bash
-cli_coding_agent --provider ollama
+# Bash
+rca completions bash > ~/.bash_completion.d/rca
+
+# Zsh
+rca completions zsh > ~/.zfunc/_rca
+
+# Fish
+rca completions fish > ~/.config/fish/completions/rca.fish
+
+# PowerShell
+rca completions powershell > _rca.ps1
 ```
 
-### Making the Agent Globally Accessible (Optional)
+## Benchmarks
 
-To run `cli_coding_agent` from any directory without specifying its full path, you can add its executable to your system's PATH or create a symbolic link.
+### Synthetic Benchmarks (no API calls)
 
-**For Windows:**
+Run with:
+```bash
+cargo bench --features bench
+```
 
-1.  Open **Command Prompt as Administrator**.
-2.  Navigate to the project root: `cd rust-cli-coding-agent`
-3.  Run the provided script: `install_path_windows.bat`
-4.  **Important:** Restart your command prompt or PowerShell for changes to take effect.
+Benchmark groups:
+- `circuit_breaker` -- Mutex overhead per operation
+- `drift_detection` -- Keyword extraction and file matching throughput
+- `event_serialization` -- serde_json hot-path performance
+- `context_compaction` -- Token savings and compaction time
+- `safety_guard` -- Path check throughput
+- `session_persistence` -- File I/O roundtrip performance
+- `react_loop` -- Full agent run() overhead with mock LLM
+- `verification_loop` -- Verify command scheduling cost
+- `context_pipeline` -- End-to-end context management
 
-**For Linux/macOS:**
+### API Benchmarks (requires API keys)
 
-1.  Open your terminal.
-2.  Navigate to the project root: `cd rust-cli-coding-agent`
-3.  Make the script executable: `chmod +x install_path_linux.sh`
-4.  Run the script with `sudo`: `sudo ./install_path_linux.sh`
+```bash
+cargo run --bin api_bench -- --provider claude --tasks all --output results.json --report results.md
+cargo run --bin api_bench -- --dry-run  # Preview tasks without API calls
+```
 
-This will allow you to simply type `cli_coding_agent` in any directory to start the interactive agent.
+## Development
 
----
+```bash
+# Build
+cargo build
 
-## 🏛️ Architecture Overview
+# Test (203 tests)
+cargo test
 
-* `main.rs`: Entry point, CLI parsing.
-* `orchestrator.rs`: The core reasoning engine that manages the plan and state.
-* `llm/`: Module containing all LLM client implementations, unified under the `LLMClient` trait.
-* `agents/`: Contains specialized agents (`PlannerAgent`, `CoderAgent`) responsible for specific tasks.
-* `tools/`: Defines and implements the tools the agent can use.
-* `state.rs`: Manages the application state, including history and context.
-* `config.rs`: Handles loading configuration from the `.env` file.
-* `error.rs`: Custom error types for robust error handling.
+# Lint
+cargo clippy --all-targets -- -D warnings
+
+# Format
+cargo fmt
+
+# Benchmarks (compile check)
+cargo bench --features bench --bench component_benchmarks -- --test
+```
+
+## License
+
+MIT

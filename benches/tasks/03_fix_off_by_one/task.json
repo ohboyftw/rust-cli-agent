@@ -1,0 +1,8 @@
+{
+  "id": "03",
+  "name": "Fix off-by-one bug",
+  "difficulty": "Simple",
+  "description": "Fix the off-by-one errors in `chunk_vec` which splits a Vec into chunks of size `n`. The current implementation skips elements and may panic on edge cases.",
+  "scaffold_file": "scaffold.rs",
+  "test_file": "expected_test.rs"
+}

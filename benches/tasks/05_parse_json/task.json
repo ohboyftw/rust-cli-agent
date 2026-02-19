@@ -1,0 +1,8 @@
+{
+  "id": "05",
+  "name": "Parse JSON into Rust struct",
+  "difficulty": "Medium",
+  "description": "Define a `Config` struct with serde derives and parse JSON into it. Fields: `name` (String), `version` (String), `max_retries` (u32, default 3), `tags` (Vec<String>, default empty), `database` (nested `DbConfig` with `host` and `port`).",
+  "scaffold_file": "scaffold.rs",
+  "test_file": "expected_test.rs"
+}

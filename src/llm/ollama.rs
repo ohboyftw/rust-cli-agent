@@ -53,12 +53,13 @@ impl LLMClient for OllamaClient {
             .send()
             .await?;
 
+        let status = response.status().as_u16();
         if !response.status().is_success() {
             let error_body = response.text().await?;
-            return Err(AgentError::LLMError(format!(
-                "Ollama API Error: {}",
-                error_body
-            )));
+            return Err(AgentError::LLMHttpError {
+                status,
+                message: format!("Ollama API Error: {error_body}"),
+            });
         }
 
         let response_data: OllamaResponse = response.json().await?;

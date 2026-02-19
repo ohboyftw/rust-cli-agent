@@ -1,4 +1,5 @@
-use crate::event::EventStream;
+use crate::event::{EventKind, EventStream};
+use crate::llm::{Message, ToolCall};
 
 /// Approximate token count using the ~4 chars per token heuristic
 pub fn estimate_tokens(text: &str) -> usize {
@@ -38,10 +39,12 @@ impl ContextManager {
         }
     }
 
+    #[allow(dead_code)]
     pub fn token_budget(&self) -> usize {
         self.token_budget
     }
 
+    #[allow(dead_code)]
     pub fn current_tokens(&self) -> usize {
         self.current_tokens
     }
@@ -70,6 +73,7 @@ impl ContextManager {
         matches!(self.zone(), ContextZone::Orange | ContextZone::Red)
     }
 
+    #[allow(dead_code)] // JSON-fallback path
     pub fn build_context(&mut self, events: &EventStream, system_prompt: &str) -> String {
         let system_tokens = estimate_tokens(system_prompt);
         let available = self.token_budget.saturating_sub(system_tokens);
@@ -78,6 +82,130 @@ impl ContextManager {
         let context = events.render_context(context_budget_chars);
         self.current_tokens = system_tokens + estimate_tokens(&context);
         context
+    }
+
+    /// Build a structured multi-turn message list from events.
+    /// The system prompt is separate. Events are mapped to proper roles.
+    pub fn build_messages(&mut self, events: &EventStream, system_prompt: &str) -> Vec<Message> {
+        let system_tokens = estimate_tokens(system_prompt);
+        let available = self.token_budget.saturating_sub(system_tokens);
+        let char_budget = available * 4;
+
+        let mut messages = Vec::new();
+        messages.push(Message::system(system_prompt));
+
+        let mut total_chars = 0;
+        let event_list: Vec<_> = events.iter().collect();
+
+        // Track last LLM response text so we can attach it to tool call messages.
+        // Some providers (Minimax) need the assistant content (with <think> tags)
+        // preserved alongside tool_calls for reasoning continuity.
+        let mut last_llm_text: Option<String> = None;
+
+        for (i, event) in event_list.iter().enumerate() {
+            // Look ahead: skip LLMResponse if the next meaningful event is a ToolCall
+            // (to avoid creating consecutive assistant messages that break OpenAI-compat APIs).
+            let is_llm_before_tool = matches!(&event.kind, EventKind::LLMResponse { .. })
+                && event_list[i + 1..]
+                    .iter()
+                    .find(|e| !matches!(&e.kind, EventKind::Thought { .. }))
+                    .is_some_and(|e| matches!(&e.kind, EventKind::ToolCall { .. }));
+
+            let msg = match &event.kind {
+                EventKind::UserGoal { goal } => {
+                    last_llm_text = None;
+                    Some(Message::user(goal.clone()))
+                }
+                EventKind::Thought { content } => {
+                    // Skip standalone Thought events — they'll either be captured in
+                    // LLMResponse content or are redundant with tool call context.
+                    // Keeping them would create invalid consecutive assistant messages.
+                    let _ = content;
+                    None
+                }
+                EventKind::LLMResponse { content, .. } => {
+                    if is_llm_before_tool {
+                        // Stash the text for the upcoming ToolCall message — don't emit
+                        // a separate assistant message (would create consecutive assistant msgs).
+                        last_llm_text = if content.starts_with("tool_use:") {
+                            None
+                        } else {
+                            Some(content.clone())
+                        };
+                        None
+                    } else {
+                        last_llm_text = None;
+                        Some(Message::assistant(content.clone()))
+                    }
+                }
+                EventKind::ToolCall {
+                    tool_name,
+                    parameters,
+                    tool_use_id,
+                } => {
+                    let tc = ToolCall {
+                        id: tool_use_id.clone(),
+                        name: tool_name.clone(),
+                        arguments: parameters.clone(),
+                    };
+                    let msg = if let Some(text) = last_llm_text.take() {
+                        Message::assistant_tool_call_with_content(tc, text)
+                    } else {
+                        Message::assistant_tool_call(tc)
+                    };
+                    Some(msg)
+                }
+                EventKind::ToolResult {
+                    tool_name,
+                    success,
+                    output,
+                    tool_use_id,
+                } => {
+                    let status = if *success { "OK" } else { "FAIL" };
+                    let truncated = crate::event::truncate_safe(output, 500);
+                    let content = format!("[{status}] {tool_name}: {truncated}");
+                    let id = tool_use_id.clone().unwrap_or_else(|| tool_name.clone());
+                    Some(Message::tool_result(id, content))
+                }
+                EventKind::Error { message } => Some(Message::user(format!("[ERROR] {message}"))),
+                EventKind::GoalComplete { summary } => {
+                    Some(Message::assistant(format!("[COMPLETE] {summary}")))
+                }
+                EventKind::VerificationAttempt {
+                    command,
+                    success,
+                    output,
+                    attempt,
+                } => {
+                    let status = if *success { "PASS" } else { "FAIL" };
+                    let truncated = crate::event::truncate_safe(output, 500);
+                    Some(Message::user(format!(
+                        "[VERIFY:{status}:attempt{attempt}] {command} -> {truncated}"
+                    )))
+                }
+                _ => None,
+            };
+
+            if let Some(m) = msg {
+                let msg_chars = m.content.len();
+                if total_chars + msg_chars > char_budget {
+                    break;
+                }
+                total_chars += msg_chars;
+                messages.push(m);
+            }
+        }
+
+        self.current_tokens = system_tokens
+            + estimate_tokens(
+                &messages
+                    .iter()
+                    .map(|m| m.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join(""),
+            );
+
+        messages
     }
 
     pub fn compact_events(&self, events: &EventStream) -> EventStream {
@@ -107,6 +235,7 @@ impl ContextManager {
                 crate::event::EventKind::ToolCall {
                     tool_name,
                     parameters,
+                    ..
                 } => {
                     tool_call_count += 1;
                     match tool_name.as_str() {
@@ -150,8 +279,7 @@ impl ContextManager {
 
         // Build structured summary
         let mut summary_parts = vec![format!(
-            "[COMPACTED: {} events, {} tool interactions]",
-            middle_count, tool_call_count
+            "[COMPACTED: {middle_count} events, {tool_call_count} tool interactions]"
         )];
 
         // Deduplicate file lists
@@ -266,7 +394,7 @@ mod tests {
         let mgr = ContextManager::new(100_000);
         let mut events = EventStream::new();
         for i in 0..5 {
-            events.push(Event::thought(format!("thought {}", i)));
+            events.push(Event::thought(format!("thought {i}")));
         }
         let compacted = mgr.compact_events(&events);
         assert_eq!(compacted.len(), 5);
@@ -282,12 +410,12 @@ mod tests {
         for i in 0..20 {
             events.push(Event::tool_call(
                 "ReadFile",
-                serde_json::json!({"path": format!("file{}.rs", i)}),
+                serde_json::json!({"path": format!("file{i}.rs")}),
             ));
             events.push(Event::tool_result(
                 "ReadFile",
                 true,
-                format!("content of file {}", i),
+                format!("content of file {i}"),
             ));
         }
 
@@ -314,7 +442,7 @@ mod tests {
             goal: "goal".into(),
         }));
         for i in 0..15 {
-            events.push(Event::thought(format!("thought {}", i)));
+            events.push(Event::thought(format!("thought {i}")));
         }
 
         let compacted = mgr.compact_events(&events);
@@ -356,7 +484,7 @@ mod tests {
 
         // Add enough events to trigger compaction
         for i in 0..10 {
-            events.push(Event::thought(format!("filler thought {}", i)));
+            events.push(Event::thought(format!("filler thought {i}")));
         }
 
         let compacted = mgr.compact_events(&events);
